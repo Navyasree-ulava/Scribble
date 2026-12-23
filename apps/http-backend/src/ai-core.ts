@@ -8,7 +8,8 @@
 import { z } from "zod";
 import { ShapeSchema, parseShapeMessage, type ShapeData, type StoredShape } from "@repo/common/types";
 
-export type Viewport = { width: number; height: number };
+/** The visible part of the board, in board coordinates (x, y is its top-left corner). */
+export type Viewport = { x?: number; y?: number; width: number; height: number };
 
 // ---------------------------------------------------------------------------
 // Board -> prompt
@@ -50,11 +51,13 @@ export function describeShapes(shapes: StoredShape[], maxShapes = 150): string {
     const lines = shown.map((s) => {
         switch (s.type) {
             case "rect":
-                return `#${s.id} rect x=${round(s.x)} y=${round(s.y)} w=${round(s.width)} h=${round(s.height)}`;
+            case "diamond":
+            case "ellipse":
+                return `#${s.id} ${s.type} x=${round(s.x)} y=${round(s.y)} w=${round(s.width)} h=${round(s.height)}`;
             case "circle":
-                return `#${s.id} circle cx=${round(s.centerX)} cy=${round(s.centerY)} r=${round(Math.abs(s.radius))}`;
+                return `#${s.id} ellipse x=${round(s.centerX - Math.abs(s.radius))} y=${round(s.centerY - Math.abs(s.radius))} w=${round(Math.abs(s.radius) * 2)} h=${round(Math.abs(s.radius) * 2)}`;
             case "text":
-                return `#${s.id} text x=${round(s.x)} y=${round(s.y)} "${s.text.replace(/\s+/g, " ")}"`;
+                return `#${s.id} text ${s.align === "center" ? "centre" : "left"}=(${round(s.x)},${round(s.y)}) "${s.text.replace(/\s+/g, " ")}"`;
             case "line":
             case "arrow":
                 return `#${s.id} ${s.type} from (${round(s.x1)},${round(s.y1)}) to (${round(s.x2)},${round(s.y2)})`;
@@ -78,14 +81,14 @@ export function describeShapes(shapes: StoredShape[], maxShapes = 150): string {
 // ---------------------------------------------------------------------------
 
 export const ElementSchema = z.object({
-    kind: z.enum(["box", "ellipse", "label", "line", "arrow"]),
-    x: z.number().describe("Left edge (box/ellipse/label) or start x (line/arrow), in canvas pixels"),
-    y: z.number().describe("Top edge (box/ellipse) or text baseline (label) or start y (line/arrow)"),
-    width: z.number().describe("Box/ellipse width. 0 for other kinds"),
-    height: z.number().describe("Box/ellipse height. 0 for other kinds"),
+    kind: z.enum(["box", "diamond", "ellipse", "label", "line", "arrow"]),
+    x: z.number().describe("Left edge (box/diamond/ellipse/label) or start x (line/arrow), in canvas pixels"),
+    y: z.number().describe("Top edge (box/diamond/ellipse) or text baseline (label) or start y (line/arrow)"),
+    width: z.number().describe("Width of a box/diamond/ellipse. 0 for other kinds"),
+    height: z.number().describe("Height of a box/diamond/ellipse. 0 for other kinds"),
     x2: z.number().describe("End x for line/arrow. 0 for other kinds"),
     y2: z.number().describe("End y for line/arrow. 0 for other kinds"),
-    text: z.string().describe("Text shown inside a box/ellipse, or the label text. Empty string if none"),
+    text: z.string().describe("Text shown inside a box/diamond/ellipse, or the label text. Empty string if none"),
 });
 
 export type Element = z.infer<typeof ElementSchema>;
@@ -103,7 +106,7 @@ export const CleanupOutputSchema = z.object({
     strokes: z.array(
         z.object({
             id: z.number().int(),
-            kind: z.enum(["rect", "circle", "line", "arrow", "keep"]),
+            kind: z.enum(["rect", "diamond", "ellipse", "line", "arrow", "keep"]),
         }),
     ),
 });
@@ -120,8 +123,6 @@ export const ExplainOutputSchema = z.object({
 
 const MARGIN = 20;
 const FONT_PX = 20;
-// The canvas draws text at 20px Outfit; ~0.55em is a good average advance.
-const approxTextWidth = (text: string) => Math.round(text.length * FONT_PX * 0.55);
 
 function clamp(n: number, lo: number, hi: number) {
     return Math.min(Math.max(n, lo), Math.max(lo, hi));
@@ -129,55 +130,38 @@ function clamp(n: number, lo: number, hi: number) {
 
 /**
  * Convert layout elements into canvas shapes, keeping everything inside the
- * viewport and dropping anything that fails shape validation. Boxes and
- * ellipses with text get a centred text shape on top.
+ * visible area and dropping anything that fails shape validation. Shapes with
+ * text get a centred label, so no width guessing is needed.
  */
 export function elementsToShapes(elements: Element[], viewport: Viewport): ShapeData[] {
-    const maxX = viewport.width - MARGIN;
-    const maxY = viewport.height - MARGIN;
-    const px = (n: number) => clamp(n, MARGIN, maxX);
-    const py = (n: number) => clamp(n, MARGIN, maxY);
+    const ox = viewport.x ?? 0;
+    const oy = viewport.y ?? 0;
+    const minX = ox + MARGIN, maxX = ox + viewport.width - MARGIN;
+    const minY = oy + MARGIN, maxY = oy + viewport.height - MARGIN;
+    const px = (n: number) => clamp(n, minX, maxX);
+    const py = (n: number) => clamp(n, minY, maxY);
 
     const out: ShapeData[] = [];
     const push = (candidate: unknown) => {
         const parsed = ShapeSchema.safeParse(candidate);
         if (parsed.success) out.push(parsed.data);
     };
+    const centredLabel = (text: string, cx: number, cy: number) => {
+        const label = text.trim().slice(0, 60);
+        if (label) push({ type: "text", text: label, x: cx, y: cy + FONT_PX / 3, align: "center" });
+    };
 
     for (const el of elements.slice(0, MAX_ELEMENTS)) {
         switch (el.kind) {
-            case "box": {
+            case "box":
+            case "diamond":
+            case "ellipse": {
                 const x = px(el.x);
                 const y = py(el.y);
-                const width = clamp(Math.abs(el.width), 20, maxX - x);
-                const height = clamp(Math.abs(el.height), 20, maxY - y);
-                push({ type: "rect", x, y, width, height });
-                if (el.text.trim()) {
-                    push({
-                        type: "text",
-                        text: el.text.trim().slice(0, 60),
-                        x: Math.max(x + 6, x + width / 2 - approxTextWidth(el.text.trim()) / 2),
-                        y: y + height / 2 + FONT_PX / 3,
-                    });
-                }
-                break;
-            }
-            case "ellipse": {
-                // The canvas only draws true circles, so use the smaller side.
-                const w = Math.abs(el.width) || 60;
-                const h = Math.abs(el.height) || w;
-                const radius = clamp(Math.min(w, h) / 2, 10, Math.min(viewport.width, viewport.height) / 2 - MARGIN);
-                const cx = clamp(el.x + w / 2, MARGIN + radius, maxX - radius);
-                const cy = clamp(el.y + h / 2, MARGIN + radius, maxY - radius);
-                push({ type: "circle", centerX: cx, centerY: cy, radius });
-                if (el.text.trim()) {
-                    push({
-                        type: "text",
-                        text: el.text.trim().slice(0, 40),
-                        x: cx - approxTextWidth(el.text.trim()) / 2,
-                        y: cy + FONT_PX / 3,
-                    });
-                }
+                const width = clamp(Math.abs(el.width) || 120, 20, maxX - x);
+                const height = clamp(Math.abs(el.height) || 60, 20, maxY - y);
+                push({ type: el.kind === "box" ? "rect" : el.kind, x, y, width, height });
+                centredLabel(el.text, x + width / 2, y + height / 2);
                 break;
             }
             case "label": {
@@ -245,11 +229,36 @@ function nearestOnCircleEdge(p: Pt, c: { centerX: number; centerY: number; radiu
     };
 }
 
+/**
+ * Edge point of an ellipse or diamond found by walking the ray from its centre
+ * through the point. `norm` is 2 for an ellipse and 1 for a diamond, the only
+ * difference between their equations.
+ */
+function nearestOnRadialEdge(
+    p: Pt,
+    b: { x: number; y: number; width: number; height: number },
+    norm: 1 | 2,
+): { pt: Pt; dist: number } {
+    const rx = Math.abs(b.width) / 2 || 1, ry = Math.abs(b.height) / 2 || 1;
+    const cx = Math.min(b.x, b.x + b.width) + rx, cy = Math.min(b.y, b.y + b.height) + ry;
+    const dx = p.x - cx, dy = p.y - cy;
+    const len = Math.hypot(dx, dy);
+    if (len === 0) return { pt: { x: cx + rx, y: cy }, dist: rx };
+    const k = norm === 2 ? Math.hypot(dx / rx, dy / ry) : Math.abs(dx) / rx + Math.abs(dy) / ry;
+    const t = 1 / k;
+    return { pt: { x: cx + dx * t, y: cy + dy * t }, dist: Math.abs(len - len * t) };
+}
+
 export function snapConnectors(shapes: ShapeData[]): ShapeData[] {
     const snap = (p: Pt, toward: Pt): Pt => {
         let best: { pt: Pt; dist: number } | null = null;
         for (const s of shapes) {
-            const hit = s.type === "rect" ? nearestOnRectEdge(p, s, toward) : s.type === "circle" ? nearestOnCircleEdge(p, s) : null;
+            const hit =
+                s.type === "rect" ? nearestOnRectEdge(p, s, toward)
+                : s.type === "ellipse" ? nearestOnRadialEdge(p, s, 2)
+                : s.type === "diamond" ? nearestOnRadialEdge(p, s, 1)
+                : s.type === "circle" ? nearestOnCircleEdge(p, s)
+                : null;
             if (hit && (!best || hit.dist < best.dist)) best = hit;
         }
         return best && best.dist <= SNAP_DISTANCE ? best.pt : p;
@@ -281,7 +290,7 @@ export function strokeBounds(points: { x: number; y: number }[]) {
 }
 
 export function cleanStroke(
-    kind: "rect" | "circle" | "line" | "arrow",
+    kind: "rect" | "diamond" | "ellipse" | "line" | "arrow",
     points: { x: number; y: number }[],
 ): ShapeData | null {
     if (points.length < 2) return null;
@@ -290,23 +299,14 @@ export function cleanStroke(
     const last = points[points.length - 1]!;
 
     let candidate: unknown;
-    if (kind === "rect") {
-        candidate = { type: "rect", x: b.minX, y: b.minY, width: b.width, height: b.height };
-    } else if (kind === "circle") {
-        const radius = Math.max(b.width, b.height) / 2;
-        candidate = {
-            type: "circle",
-            centerX: b.minX + b.width / 2,
-            centerY: b.minY + b.height / 2,
-            radius,
-        };
-    } else {
+    if (kind === "line" || kind === "arrow") {
+        // Reject degenerate results (e.g. a tiny scribble called an arrow).
+        if (Math.hypot(last.x - first.x, last.y - first.y) < 8) return null;
         candidate = { type: kind, x1: first.x, y1: first.y, x2: last.x, y2: last.y };
+    } else {
+        if (b.width < 8 || b.height < 8) return null;
+        candidate = { type: kind, x: b.minX, y: b.minY, width: b.width, height: b.height };
     }
-
-    // Reject degenerate results (e.g. a tiny scribble called a rectangle).
-    if ((kind === "rect" || kind === "circle") && (b.width < 8 || b.height < 8)) return null;
-    if ((kind === "line" || kind === "arrow") && Math.hypot(last.x - first.x, last.y - first.y) < 8) return null;
 
     const parsed = ShapeSchema.safeParse(candidate);
     return parsed.success ? parsed.data : null;

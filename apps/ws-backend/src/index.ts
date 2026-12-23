@@ -122,8 +122,39 @@ wss.on('connection', function connection(ws, request) {
                     type: "chat",
                     message,
                     userId,
-                    id: chat.id
+                    id: chat.id,
+                    clientId: msg.clientId
                 });
+                return;
+            }
+
+            if (msg.type === "update") {
+                if (!rooms.get(msg.roomId)?.has(ws)) {
+                    ws.send(JSON.stringify({
+                        type: "error",
+                        message: "You are not a member of this room"
+                    }));
+                    return;
+                }
+
+                const shape = parseShapeMessage(msg.message);
+                if (!shape) {
+                    ws.send(JSON.stringify({ type: "error", message: "Invalid shape" }));
+                    return;
+                }
+                const message = JSON.stringify({ shape });
+
+                // Scoped to the room, like delete, so an id from another room
+                // cannot be overwritten.
+                const { count } = await prismaClient.chat.updateMany({
+                    where: { id: msg.id, roomId: msg.roomId },
+                    data: { message }
+                });
+                if (count === 0) {
+                    return;
+                }
+
+                broadcast(msg.roomId, { type: "update", id: msg.id, message, userId });
                 return;
             }
 
@@ -145,7 +176,7 @@ wss.on('connection', function connection(ws, request) {
                     return;
                 }
 
-                broadcast(msg.roomId, { type: "delete", id: msg.id });
+                broadcast(msg.roomId, { type: "delete", id: msg.id, userId });
                 return;
             }
 

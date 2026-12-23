@@ -20,12 +20,22 @@ describe("shape schema", () => {
         const shapes = [
             { type: "rect", x: 1, y: 2, width: 3, height: 4 },
             { type: "circle", centerX: 1, centerY: 2, radius: 3 },
+            { type: "ellipse", x: 1, y: 2, width: 3, height: 4, stroke: "#e03131", fill: "transparent", strokeWidth: 2, roughness: 1, seed: 42 },
+            { type: "diamond", x: 1, y: 2, width: 3, height: 4 },
+            { type: "text", text: "centred", x: 5, y: 6, fontSize: 24, align: "center" },
             { type: "pencil", points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
             { type: "text", text: "hi", x: 0, y: 0 },
             { type: "line", x1: 0, y1: 0, x2: 5, y2: 5 },
             { type: "arrow", x1: 0, y1: 0, x2: 5, y2: 5 },
         ];
         for (const s of shapes) expect(ShapeSchema.safeParse(s).success).toBe(true);
+    });
+
+    it("rejects unsafe style values", () => {
+        const base = { type: "rect", x: 0, y: 0, width: 1, height: 1 };
+        expect(ShapeSchema.safeParse({ ...base, stroke: "url(javascript:alert(1))" }).success).toBe(false);
+        expect(ShapeSchema.safeParse({ ...base, strokeWidth: 500 }).success).toBe(false);
+        expect(ShapeSchema.safeParse({ ...base, seed: -1 }).success).toBe(false);
     });
 
     it("rejects unknown types, NaN, and absurd coordinates", () => {
@@ -46,6 +56,9 @@ describe("websocket message schema", () => {
         expect(WsClientMessageSchema.safeParse({ type: "join", roomId: "7" }).success).toBe(true);
         expect(WsClientMessageSchema.safeParse({ type: "join", roomId: -1 }).success).toBe(false);
         expect(WsClientMessageSchema.safeParse({ type: "delete", roomId: 1 }).success).toBe(false);
+        expect(WsClientMessageSchema.safeParse({ type: "update", roomId: 1, id: 2, message: "{}" }).success).toBe(true);
+        expect(WsClientMessageSchema.safeParse({ type: "update", roomId: 1, message: "{}" }).success).toBe(false);
+        expect(WsClientMessageSchema.safeParse({ type: "chat", roomId: 1, message: "{}", clientId: "abc" }).success).toBe(true);
         expect(WsClientMessageSchema.safeParse({ type: "hack" }).success).toBe(false);
     });
 });
@@ -82,6 +95,24 @@ describe("elementsToShapes", () => {
     it("turns a labelled box into a rect plus centred text", () => {
         const out = elementsToShapes([el({ kind: "box", x: 100, y: 100, width: 140, height: 60, text: "Login" })], viewport);
         expect(out.map((s) => s.type)).toEqual(["rect", "text"]);
+        const label = out[1]!;
+        if (label.type !== "text") throw new Error("expected text");
+        expect(label.align).toBe("center");
+        expect(label.x).toBe(170); // horizontal centre of the box
+    });
+
+    it("draws diamonds for decisions", () => {
+        const out = elementsToShapes([el({ kind: "diamond", x: 100, y: 100, width: 140, height: 90, text: "OK?" })], viewport);
+        expect(out.map((s) => s.type)).toEqual(["diamond", "text"]);
+    });
+
+    it("places shapes inside the scrolled visible area, not at the board origin", () => {
+        const scrolled = { x: 3000, y: -2000, width: 1000, height: 600 };
+        const out = elementsToShapes([el({ kind: "box", x: 0, y: 0, width: 100, height: 50 })], scrolled);
+        const rect = out[0]!;
+        if (rect.type !== "rect") throw new Error("expected rect");
+        expect(rect.x).toBeGreaterThanOrEqual(3000);
+        expect(rect.y).toBeGreaterThanOrEqual(-2000);
     });
 
     it("keeps everything inside the viewport", () => {
@@ -106,11 +137,9 @@ describe("elementsToShapes", () => {
         for (const s of out) expect(ShapeSchema.safeParse(s).success).toBe(true);
     });
 
-    it("draws ellipses as circles using the smaller side", () => {
+    it("keeps the real width and height of ellipses", () => {
         const out = elementsToShapes([el({ kind: "ellipse", x: 200, y: 200, width: 100, height: 60 })], viewport);
-        const c = out[0]!;
-        if (c.type !== "circle") throw new Error("expected circle");
-        expect(c.radius).toBe(30);
+        expect(out[0]).toEqual({ type: "ellipse", x: 200, y: 200, width: 100, height: 60 });
     });
 });
 
@@ -119,6 +148,11 @@ describe("cleanStroke", () => {
 
     it("snaps a rough rectangle to its bounding box", () => {
         expect(cleanStroke("rect", square)).toEqual({ type: "rect", x: 10, y: 10, width: 100, height: 80 });
+    });
+
+    it("fits ellipses and diamonds to the stroke bounds", () => {
+        expect(cleanStroke("ellipse", square)).toEqual({ type: "ellipse", x: 10, y: 10, width: 100, height: 80 });
+        expect(cleanStroke("diamond", square)).toEqual({ type: "diamond", x: 10, y: 10, width: 100, height: 80 });
     });
 
     it("uses stroke endpoints for lines and arrows", () => {
@@ -130,7 +164,7 @@ describe("cleanStroke", () => {
     it("rejects tiny or degenerate results", () => {
         expect(cleanStroke("rect", [{ x: 0, y: 0 }, { x: 3, y: 3 }])).toBeNull();
         expect(cleanStroke("line", [{ x: 0, y: 0 }, { x: 2, y: 2 }])).toBeNull();
-        expect(cleanStroke("circle", [{ x: 0, y: 0 }])).toBeNull();
+        expect(cleanStroke("ellipse", [{ x: 0, y: 0 }])).toBeNull();
     });
 });
 
@@ -168,6 +202,18 @@ describe("snapConnectors", () => {
     it("leaves endpoints far from any shape alone", () => {
         const far = { type: "arrow" as const, x1: 700, y1: 500, x2: 900, y2: 500 };
         expect(snapConnectors([box, far])[1]).toEqual(far);
+    });
+
+    it("snaps onto the real edge of an ellipse and a diamond", () => {
+        const ellipse = { type: "ellipse" as const, x: 300, y: 100, width: 200, height: 60 };
+        const [, toEllipse] = snapConnectors([ellipse, { type: "arrow", x1: 200, y1: 130, x2: 320, y2: 130 }]);
+        if (toEllipse!.type !== "arrow") throw new Error("expected arrow");
+        expect(toEllipse!.x2).toBeCloseTo(300, 0); // left tip of the ellipse, not its bounding box
+
+        const diamond = { type: "diamond" as const, x: 300, y: 100, width: 100, height: 100 };
+        const [, toDiamond] = snapConnectors([diamond, { type: "arrow", x1: 200, y1: 150, x2: 330, y2: 150 }]);
+        if (toDiamond!.type !== "arrow") throw new Error("expected arrow");
+        expect(toDiamond!.x2).toBeCloseTo(300, 0); // left vertex
     });
 
     it("does not touch non-connector shapes", () => {
