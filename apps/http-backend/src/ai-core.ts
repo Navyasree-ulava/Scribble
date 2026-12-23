@@ -2,7 +2,7 @@
  * Pure (network-free) logic behind Scribble's AI features: turning the board
  * into a prompt, and turning model output back into validated canvas shapes.
  *
- * Keeping this separate from the Anthropic calls means the part that decides
+ * Keeping this separate from the model calls means the part that decides
  * what is allowed to reach the canvas can be unit tested without an API key.
  */
 import { z } from "zod";

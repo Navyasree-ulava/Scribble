@@ -1,6 +1,6 @@
 # Scribble
 
-Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple people draw on one shared canvas over WebSockets, and Claude can generate diagrams from a sentence, tidy rough sketches, suggest what to draw next, and summarise the board.
+Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple people draw on one shared canvas over WebSockets, and an LLM (Gemini or Grok) can generate diagrams from a sentence, tidy rough sketches, suggest what to draw next, and summarise the board.
 
 ## Features
 
@@ -9,7 +9,7 @@ Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple 
 - Pencil, rectangle, circle, text and eraser tools (the AI also draws lines and arrows)
 - JWT auth, rooms by slug, full drawing history loaded on join
 
-**AI (Claude)**
+**AI (Gemini or Grok)**
 | Feature | What it does |
 | --- | --- |
 | **Text to diagram** | "user login flow with 3 steps" becomes boxes, labels and arrows laid out in free space |
@@ -32,14 +32,15 @@ packages/
 ```
 
 ### How the AI features are built
-- **Server-side only.** The browser calls `/ai/*`; the Anthropic key never leaves the backend.
+- **Server-side only.** The browser calls `/ai/*`; the API key never leaves the backend.
 - **The server reads the board itself** from the database rather than trusting a client-supplied copy.
-- **Structured outputs.** Every call uses a zod schema (`messages.parse` + `zodOutputFormat`), so the response is typed JSON, not text to be scraped.
+- **Provider agnostic.** A small OpenAI-compatible client (`llm.ts`) works with Gemini or Grok, chosen by which API key is set, so switching providers needs no code change.
+- **Structured outputs.** Every call sends a JSON schema generated from a zod schema, and the reply is parsed and re-validated with the same schema, so the response is typed JSON, not text to be scraped.
 - **Model output is untrusted.** Results are clamped to the viewport and re-validated against the shared `ShapeSchema` before being returned. Anything invalid is dropped.
 - **Cleanup keeps geometry deterministic.** The model only *classifies* each stroke (rect / circle / line / arrow / keep); the clean shape is computed from the stroke's own bounding box, so the AI cannot move or resize what the user drew.
 - **Prompt-injection aware.** Board text is passed inside `<board>` tags and flagged as data, and output is schema-constrained, so text on the canvas cannot make the model emit anything but shapes.
-- **Cost and abuse controls.** Per-user rate limit (12 AI calls/min), bounded board size sent to the model, long strokes down-sampled, and effort kept at `low` for classification and summarising.
-- **Refusal handling.** Server-side fallbacks are enabled, and refusals/timeouts/auth problems map to clear user-facing messages.
+- **Cost and abuse controls.** Per-user rate limit (12 AI calls/min), bounded board size sent to the model, long strokes down-sampled, and a request timeout.
+- **Error handling.** Provider errors, quota limits, timeouts and bad output map to clear user-facing messages, and the API key never appears in them.
 
 ### Security model
 - WebSocket messages are validated against `WsClientMessageSchema`; invalid or oversized payloads are rejected.
@@ -51,7 +52,7 @@ packages/
 ## Tech Stack
 - **Frontend:** Next.js, React, Tailwind
 - **Backend:** Node.js, Express, `ws`, Prisma, PostgreSQL
-- **AI:** Anthropic Claude via `@anthropic-ai/sdk`
+- **AI:** Google Gemini or xAI Grok through their OpenAI-compatible APIs
 - **Tooling:** TurboRepo, pnpm, TypeScript, zod, Vitest, GitHub Actions
 
 ## Setup
@@ -60,14 +61,13 @@ packages/
 git clone https://github.com/yourusername/Scribble.git
 cd Scribble
 pnpm install
-cp .env.example .env     # fill in DATABASE_URL, JWT_SECRET, ANTHROPIC_API_KEY
+cp .env.example .env     # fill in DATABASE_URL, JWT_SECRET and GEMINI_API_KEY or XAI_API_KEY
 pnpm --filter @repo/db exec prisma migrate deploy
 pnpm dev
 ```
 
-For the AI features you need Claude credentials: either set `ANTHROPIC_API_KEY`
-(create one in the Claude Console), or run `ant auth login` locally.
-Without them everything except the AI panel still works.
+For the AI features set `GEMINI_API_KEY` (free key from Google AI Studio) or
+`XAI_API_KEY` (Grok). Without a key everything except the AI panel still works.
 
 ## Tests
 
@@ -77,7 +77,7 @@ pnpm --filter http-backend test
 ```
 
 The suite covers shape and protocol validation, board-to-prompt serialisation,
-AI-output-to-canvas conversion (clamping, degenerate shapes, NaN input),
-sketch-cleanup geometry and the rate limiter. None of it needs an API key.
+the provider client (selection, schema checks, error mapping), AI-output-to-canvas conversion (clamping, degenerate shapes, NaN input),
+sketch-cleanup geometry and the rate limiter. None of it needs an API key, since the model calls are faked.
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for Vercel + Railway deployment.
