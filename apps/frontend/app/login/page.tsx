@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import AuthCard from "@/components/Authcard";
 
 export default function Login() {
@@ -19,7 +20,7 @@ export default function Login() {
       />
 
       <div className="relative z-10">
-        <AuthCard title="Welcome Back" buttonText="Login" isSignup={false} />
+        <Suspense><AuthCard title="Welcome Back" buttonText="Login" isSignup={false} /></Suspense>
       </div>
 
     </div>

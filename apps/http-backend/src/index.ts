@@ -69,8 +69,15 @@ app.post("/signup", async (req, res) => {
         userId: userInfo.id
     })
     } catch (e) {
-        return res.status(400).json({
-            message: e
+        // P2002 is Prisma's unique constraint violation, i.e. the email is taken.
+        if ((e as { code?: string })?.code === "P2002") {
+            return res.status(409).json({
+                message: "An account with this email already exists. Try logging in instead."
+            })
+        }
+        console.error(e);
+        return res.status(500).json({
+            message: "Could not create your account. Please try again."
         })
     }
 
@@ -82,7 +89,7 @@ app.post("/signin", async (req, res) => {
     const parsedData = SigninUserSchema.safeParse(body);
     if(!parsedData.success) {
         return res.status(400).json({
-            message: "Invalid data"
+            message: "Enter a valid email and a password of 6 to 20 characters"
         })
     }
 
@@ -92,17 +99,16 @@ app.post("/signin", async (req, res) => {
         }
     })
 
-    if(!user) {
-        return res.status(400).json({
-            message: "User not found"
-        })
-    }
+    // One message for both cases so the response does not reveal which emails
+    // have accounts. The compare still runs on a miss to keep timing similar.
+    const passwordMatch = await bcrypt.compare(
+        parsedData.data.password,
+        user?.password ?? "$2b$10$invalidinvalidinvalidinvalidinvalidinvalidinvalidinvalidi"
+    );
 
-    const passwordMatch = await bcrypt.compare(parsedData.data.password, user.password);
-
-    if(!passwordMatch) {
-        return res.status(400).json({
-            message: "Invalid password"
+    if(!user || !passwordMatch) {
+        return res.status(401).json({
+            message: "Incorrect email or password"
         })
     }
 

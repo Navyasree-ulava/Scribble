@@ -4,7 +4,8 @@ import { useEffect, useState } from "react";
 import axios from "axios";
 import { HTTP_BACKEND } from "@/config";
 import { useRouter } from "next/navigation";
-import { Plus, LogIn, LayoutGrid, Clock } from "lucide-react";
+import { Plus, LogIn, LayoutGrid, Clock, Loader2 } from "lucide-react";
+import { clearToken, errorText, getToken, useRequireAuth } from "@/lib/auth";
 
 interface Room {
     id: number;
@@ -18,21 +19,39 @@ export default function Dashboard() {
     const [createLoading, setCreateLoading] = useState(false);
     const [joinLoading, setJoinLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [roomsLoading, setRoomsLoading] = useState(true);
     const router = useRouter();
+    const ready = useRequireAuth();
+
+    const signOut = () => {
+        clearToken();
+        router.replace("/login");
+    };
+
+    // An expired or invalid token means the user must sign in again.
+    const handleAuthFailure = (err: unknown) => {
+        if (axios.isAxiosError(err) && err.response?.status === 401) {
+            signOut();
+            return true;
+        }
+        return false;
+    };
 
     useEffect(() => {
-        fetchRooms();
-    }, []);
+        if (ready) fetchRooms();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [ready]);
 
     const fetchRooms = async () => {
         try {
-            const token = localStorage.getItem("token");
             const response = await axios.get(`${HTTP_BACKEND}/rooms`, {
-                headers: { Authorization: token }
+                headers: { Authorization: getToken() ?? "" }
             });
             setRooms(response.data.rooms);
         } catch (err) {
-            console.error("Failed to fetch rooms", err);
+            if (!handleAuthFailure(err)) setError("Could not load your boards. Please refresh.");
+        } finally {
+            setRoomsLoading(false);
         }
     };
 
@@ -41,13 +60,13 @@ export default function Dashboard() {
         setCreateLoading(true);
         setError(null);
         try {
-            const token = localStorage.getItem("token");
             const response = await axios.post(`${HTTP_BACKEND}/room`, { slug }, {
-                headers: { Authorization: token }
+                headers: { Authorization: getToken() ?? "" }
             });
             router.push(`/canvas/${response.data.roomId}`);
-        } catch (err: any) {
-            setError(err.response?.data?.message || "Failed to create room");
+        } catch (err) {
+            if (handleAuthFailure(err)) return;
+            setError(axios.isAxiosError(err) ? errorText(err.response?.data, "Failed to create the board") : "Failed to create the board");
         } finally {
             setCreateLoading(false);
         }
@@ -58,14 +77,22 @@ export default function Dashboard() {
         setJoinLoading(true);
         setError(null);
         try {
-            const response = await axios.get(`${HTTP_BACKEND}/room/${joinSlug}`);
+            const response = await axios.get(`${HTTP_BACKEND}/room/${encodeURIComponent(joinSlug.trim())}`);
             router.push(`/canvas/${response.data.room.id}`);
-        } catch (err: any) {
-            setError(err.response?.data?.message || "Room not found");
+        } catch (err) {
+            setError(axios.isAxiosError(err) ? errorText(err.response?.data, "Board not found") : "Board not found");
         } finally {
             setJoinLoading(false);
         }
     };
+
+    if (!ready) {
+        return (
+            <div className="min-h-screen w-full bg-[#020617] flex items-center justify-center">
+                <Loader2 className="w-6 h-6 text-purple-500 animate-spin" />
+            </div>
+        );
+    }
 
     return (
         <div className="min-h-screen w-full bg-[#020617] text-slate-200">
@@ -90,7 +117,7 @@ export default function Dashboard() {
                         <p className="text-slate-500 text-sm">Create, share, and collaborate in real-time.</p>
                     </div>
                     <button 
-                        onClick={() => { localStorage.removeItem("token"); router.push("/login"); }}
+                        onClick={signOut}
                         className="text-xs font-semibold px-4 py-2 border border-slate-800 rounded-lg hover:border-slate-700 hover:bg-slate-900 transition-all text-slate-400 hover:text-white"
                     >
                         Sign Out
@@ -106,7 +133,9 @@ export default function Dashboard() {
                         </div>
                         
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                            {rooms.length > 0 ? (
+                            {roomsLoading ? (
+                                <div className="col-span-full py-16 flex justify-center"><Loader2 className="w-5 h-5 text-purple-500 animate-spin" /></div>
+                            ) : rooms.length > 0 ? (
                                 rooms.map((room) => (
                                     <div 
                                         key={room.id}

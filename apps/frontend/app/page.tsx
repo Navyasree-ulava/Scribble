@@ -1,4 +1,4 @@
-import Link from "next/link";
+import { NavActions, StartDrawingButton } from "../components/HomeActions";
 
 export default function Home() {
   return (
@@ -25,23 +25,7 @@ export default function Home() {
         <nav className="flex items-center justify-between px-10 py-6">
         <h1 className="text-2xl font-bold">Scribble</h1>
 
-  <div className="flex items-center gap-4">
-
-    <Link
-      href="/login"
-      className="px-5 py-2 rounded-full border border-slate-700 hover:bg-slate-800 transition text-sm"
-    >
-      Login
-    </Link>
-
-    <Link
-      href="/signup"
-      className="px-5 py-2 rounded-full bg-purple-500 hover:bg-purple-600 transition text-sm font-medium"
-    >
-      Sign Up
-    </Link>
-
-  </div>
+  <NavActions />
 </nav>
 
         {/* Hero Section */}
@@ -59,12 +43,7 @@ export default function Home() {
           </p>
 
           <div className="flex gap-4 mt-10">
-            <Link 
-              href="/dashboard"
-              className="px-8 py-4 bg-gradient-to-r from-purple-500 to-indigo-600 rounded-full hover:from-purple-600 hover:to-indigo-700 font-semibold text-white shadow-xl shadow-purple-500/20 transition-all hover:scale-[1.05] active:scale-[0.95]"
-            >
-              Start Drawing
-            </Link>
+            <StartDrawingButton />
           </div>
 
         </section>

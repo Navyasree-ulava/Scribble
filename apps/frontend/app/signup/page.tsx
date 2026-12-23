@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import AuthCard from "@/components/Authcard";
 
 export default function Signup() {
@@ -19,7 +20,7 @@ export default function Signup() {
       />
 
       <div className="relative z-10">
-        <AuthCard title="Create your account" buttonText="Sign Up" isSignup={true} />
+        <Suspense><AuthCard title="Create your account" buttonText="Sign Up" isSignup={true} /></Suspense>
       </div>
 
     </div>
