@@ -154,7 +154,7 @@ wss.on('connection', function connection(ws, request) {
                     return;
                 }
 
-                broadcast(msg.roomId, { type: "update", id: msg.id, message, userId });
+                broadcast(msg.roomId, { type: "update", id: msg.id, message, userId, clientId: msg.clientId });
                 return;
             }
 

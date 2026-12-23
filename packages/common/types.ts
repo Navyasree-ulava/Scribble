@@ -138,6 +138,9 @@ export const WsClientMessageSchema = z.discriminatedUnion("type", [
         roomId: z.coerce.number().int().positive(),
         id: z.coerce.number().int().positive(),
         message: z.string().max(200_000),
+        // Identifies the sending canvas, so it can ignore its own echo while
+        // other tabs of the same user still apply the change.
+        clientId: z.string().max(64).optional(),
     }),
     z.object({
         type: z.literal("delete"),
