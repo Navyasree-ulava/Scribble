@@ -215,7 +215,7 @@ export function Canvas({
                     {ui.elementCount === 0 && !textEdit && !ui.hasGhost && (
                         <div className={`pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 text-center ${dark ? "text-slate-500" : "text-slate-400"}`}>
                             <p className="text-3xl" style={{ fontFamily: fontFamily() }}>Pick a tool and start drawing</p>
-                            <p className="text-sm">Or ask the AI below to sketch a diagram for you</p>
+                            <p className="text-sm">Or press Ask AI to sketch a diagram for you</p>
                         </div>
                     )}
                 </>

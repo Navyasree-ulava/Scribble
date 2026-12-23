@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Check, FileText, Lightbulb, Loader2, Sparkles, Wand2, X } from "lucide-react";
+import { Check, ChevronDown, FileText, Lightbulb, Loader2, Sparkles, Wand2, X } from "lucide-react";
 import type { Game } from "../draw/Game";
 import { aiCleanup, aiErrorMessage, aiExplain, aiGenerate, aiSuggest, type Explanation } from "../draw/ai";
 import type { Shape } from "../draw/types";
@@ -14,6 +14,8 @@ export function AiPanel({ game, roomId, dark, hasGhost }: { game: Game; roomId: 
     const [busy, setBusy] = useState<AiAction | null>(null);
     const [error, setError] = useState<string | null>(null);
     const [explanation, setExplanation] = useState<Explanation | null>(null);
+    // Collapsed by default so it never covers the drawing area.
+    const [open, setOpen] = useState(false);
 
     // Esc discards a pending preview.
     useEffect(() => {
@@ -77,11 +79,23 @@ export function AiPanel({ game, roomId, dark, hasGhost }: { game: Game; roomId: 
         });
 
     const disabled = busy !== null || hasGhost;
+    const expanded = open || hasGhost || busy !== null || explanation !== null || error !== null;
 
     const card = dark
         ? "bg-[#232329] border-[#3a3a42] text-slate-100"
         : "bg-white border-[#e4e4ea] text-slate-800";
     const muted = dark ? "text-slate-400" : "text-slate-500";
+
+    if (!expanded) {
+        return (
+            <button
+                onClick={() => setOpen(true)}
+                className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 rounded-full bg-purple-600 px-5 py-2.5 text-sm font-medium text-white shadow-lg hover:bg-purple-500 transition"
+            >
+                <Sparkles className="w-4 h-4" /> Ask AI
+            </button>
+        );
+    }
 
     return (
         <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 w-[min(620px,calc(100vw-1.5rem))] flex flex-col gap-2 items-stretch">
@@ -123,6 +137,9 @@ export function AiPanel({ game, roomId, dark, hasGhost }: { game: Game; roomId: 
                 </div>
             ) : (
                 <div className={`flex flex-col gap-2 p-2 rounded-xl border shadow-lg ${card}`}>
+                    <button onClick={() => setOpen(false)} aria-label="Collapse AI panel" className={`self-end -mb-1 flex items-center gap-1 text-[11px] ${muted}`}>
+                        Hide <ChevronDown className="w-3 h-3" />
+                    </button>
                     <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); generate(); }}>
                         <div className="relative flex-1">
                             <Sparkles className="w-3.5 h-3.5 text-purple-500 absolute left-3 top-1/2 -translate-y-1/2" />

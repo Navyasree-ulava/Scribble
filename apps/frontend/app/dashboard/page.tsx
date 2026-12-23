@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import { useEffect, useState } from "react";
 import axios from "axios";
 import { HTTP_BACKEND } from "@/config";
@@ -111,9 +113,11 @@ export default function Dashboard() {
             <div className="relative z-10 max-w-5xl mx-auto px-6 py-12">
                 <header className="flex justify-between items-center mb-16 px-2">
                     <div>
-                        <h1 className="text-3xl font-extrabold text-white mb-1 tracking-tight">
-                            Scribble <span className="text-purple-500">Board</span>
-                        </h1>
+                        <Link href="/" className="block">
+                            <h1 className="text-3xl font-extrabold text-white mb-1 tracking-tight">
+                                Scribble <span className="text-purple-500">Boards</span>
+                            </h1>
+                        </Link>
                         <p className="text-slate-500 text-sm">Create, share, and collaborate in real-time.</p>
                     </div>
                     <button 
@@ -147,9 +151,12 @@ export default function Dashboard() {
                                                 <div className="p-2.5 bg-purple-500/10 rounded-xl group-hover:bg-purple-500/20 transition-colors">
                                                     <LayoutGrid className="w-5 h-5 text-purple-400" />
                                                 </div>
-                                                <h3 className="font-semibold text-white group-hover:text-purple-300 transition-colors">
-                                                    {room.slug}
-                                                </h3>
+                                                <div>
+                                                    <h3 className="font-semibold text-white group-hover:text-purple-300 transition-colors">
+                                                        {room.slug}
+                                                    </h3>
+                                                    <p className="text-xs text-slate-500">Open board</p>
+                                                </div>
                                             </div>
                                             <Plus className="w-4 h-4 text-slate-600 group-hover:text-white transition-all transform group-hover:rotate-90" />
                                         </div>
@@ -157,7 +164,8 @@ export default function Dashboard() {
                                 ))
                             ) : (
                                 <div className="col-span-full py-16 bg-slate-900/20 border border-dashed border-slate-800/60 rounded-3xl flex flex-col items-center justify-center">
-                                    <p className="text-slate-500 text-sm">No boards yet. Create your first one!</p>
+                                    <p className="text-slate-300 text-sm font-medium">No boards yet</p>
+                                    <p className="text-slate-500 text-xs mt-1">Name one on the right to start drawing</p>
                                 </div>
                             )}
                         </div>
