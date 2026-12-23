@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import {
+    cleanStroke,
+    createRateLimiter,
+    describeShapes,
+    elementsToShapes,
+    rowsToShapes,
+    type Element,
+} from "../src/ai-core.js";
+import { ShapeSchema, WsClientMessageSchema, parseShapeMessage } from "@repo/common/types";
+
+const viewport = { width: 1000, height: 600 };
+const el = (o: Partial<Element>): Element => ({
+    kind: "box", x: 0, y: 0, width: 0, height: 0, x2: 0, y2: 0, text: "", ...o,
+});
+
+describe("shape schema", () => {
+    it("accepts every supported shape", () => {
+        const shapes = [
+            { type: "rect", x: 1, y: 2, width: 3, height: 4 },
+            { type: "circle", centerX: 1, centerY: 2, radius: 3 },
+            { type: "pencil", points: [{ x: 0, y: 0 }, { x: 1, y: 1 }] },
+            { type: "text", text: "hi", x: 0, y: 0 },
+            { type: "line", x1: 0, y1: 0, x2: 5, y2: 5 },
+            { type: "arrow", x1: 0, y1: 0, x2: 5, y2: 5 },
+        ];
+        for (const s of shapes) expect(ShapeSchema.safeParse(s).success).toBe(true);
+    });
+
+    it("rejects unknown types, NaN, and absurd coordinates", () => {
+        expect(ShapeSchema.safeParse({ type: "star" }).success).toBe(false);
+        expect(ShapeSchema.safeParse({ type: "rect", x: NaN, y: 0, width: 1, height: 1 }).success).toBe(false);
+        expect(ShapeSchema.safeParse({ type: "rect", x: 1e9, y: 0, width: 1, height: 1 }).success).toBe(false);
+    });
+
+    it("parseShapeMessage returns null for corrupt rows instead of throwing", () => {
+        expect(parseShapeMessage("not json")).toBeNull();
+        expect(parseShapeMessage(JSON.stringify({ shape: { type: "nope" } }))).toBeNull();
+        expect(parseShapeMessage(JSON.stringify({ shape: { type: "text", text: "ok", x: 1, y: 2 } }))).not.toBeNull();
+    });
+});
+
+describe("websocket message schema", () => {
+    it("coerces numeric room ids and rejects bad input", () => {
+        expect(WsClientMessageSchema.safeParse({ type: "join", roomId: "7" }).success).toBe(true);
+        expect(WsClientMessageSchema.safeParse({ type: "join", roomId: -1 }).success).toBe(false);
+        expect(WsClientMessageSchema.safeParse({ type: "delete", roomId: 1 }).success).toBe(false);
+        expect(WsClientMessageSchema.safeParse({ type: "hack" }).success).toBe(false);
+    });
+});
+
+describe("rowsToShapes / describeShapes", () => {
+    const rows = [
+        { id: 1, message: JSON.stringify({ shape: { type: "rect", x: 10, y: 20, width: 100, height: 50 } }) },
+        { id: 2, message: "garbage" },
+        { id: 3, message: JSON.stringify({ shape: { type: "text", text: "Hello", x: 5, y: 5 } }) },
+    ];
+
+    it("skips unreadable rows but keeps ids of the rest", () => {
+        expect(rowsToShapes(rows).map((s) => s.id)).toEqual([1, 3]);
+    });
+
+    it("describes an empty board", () => {
+        expect(describeShapes([])).toContain("empty");
+    });
+
+    it("includes ids and content", () => {
+        const text = describeShapes(rowsToShapes(rows));
+        expect(text).toContain("#1 rect");
+        expect(text).toContain('"Hello"');
+    });
+
+    it("samples long strokes instead of dumping every point", () => {
+        const points = Array.from({ length: 2000 }, (_, i) => ({ x: i, y: i }));
+        const text = describeShapes([{ id: 9, type: "pencil", points }]);
+        expect(text.split("(").length - 1).toBeLessThanOrEqual(12);
+    });
+});
+
+describe("elementsToShapes", () => {
+    it("turns a labelled box into a rect plus centred text", () => {
+        const out = elementsToShapes([el({ kind: "box", x: 100, y: 100, width: 140, height: 60, text: "Login" })], viewport);
+        expect(out.map((s) => s.type)).toEqual(["rect", "text"]);
+    });
+
+    it("keeps everything inside the viewport", () => {
+        const out = elementsToShapes([el({ kind: "box", x: 5000, y: -300, width: 400, height: 400 })], viewport);
+        const rect = out[0]!;
+        if (rect.type !== "rect") throw new Error("expected rect");
+        expect(rect.x + rect.width).toBeLessThanOrEqual(viewport.width);
+        expect(rect.y).toBeGreaterThanOrEqual(0);
+        expect(rect.y + rect.height).toBeLessThanOrEqual(viewport.height);
+    });
+
+    it("drops zero-length arrows and empty labels", () => {
+        const out = elementsToShapes([
+            el({ kind: "arrow", x: 100, y: 100, x2: 100, y2: 101 }),
+            el({ kind: "label", x: 50, y: 50, text: "   " }),
+        ], viewport);
+        expect(out).toEqual([]);
+    });
+
+    it("never emits a shape that fails the schema, even for NaN input", () => {
+        const out = elementsToShapes([el({ kind: "box", x: NaN, y: Infinity, width: NaN, height: 10 })], viewport);
+        for (const s of out) expect(ShapeSchema.safeParse(s).success).toBe(true);
+    });
+
+    it("draws ellipses as circles using the smaller side", () => {
+        const out = elementsToShapes([el({ kind: "ellipse", x: 200, y: 200, width: 100, height: 60 })], viewport);
+        const c = out[0]!;
+        if (c.type !== "circle") throw new Error("expected circle");
+        expect(c.radius).toBe(30);
+    });
+});
+
+describe("cleanStroke", () => {
+    const square = [{ x: 10, y: 10 }, { x: 110, y: 12 }, { x: 108, y: 90 }, { x: 11, y: 88 }, { x: 10, y: 10 }];
+
+    it("snaps a rough rectangle to its bounding box", () => {
+        expect(cleanStroke("rect", square)).toEqual({ type: "rect", x: 10, y: 10, width: 100, height: 80 });
+    });
+
+    it("uses stroke endpoints for lines and arrows", () => {
+        expect(cleanStroke("arrow", [{ x: 0, y: 0 }, { x: 50, y: 3 }, { x: 100, y: 0 }])).toEqual({
+            type: "arrow", x1: 0, y1: 0, x2: 100, y2: 0,
+        });
+    });
+
+    it("rejects tiny or degenerate results", () => {
+        expect(cleanStroke("rect", [{ x: 0, y: 0 }, { x: 3, y: 3 }])).toBeNull();
+        expect(cleanStroke("line", [{ x: 0, y: 0 }, { x: 2, y: 2 }])).toBeNull();
+        expect(cleanStroke("circle", [{ x: 0, y: 0 }])).toBeNull();
+    });
+});
+
+describe("rate limiter", () => {
+    it("blocks after the limit and recovers when the window passes", () => {
+        let t = 0;
+        const check = createRateLimiter(2, 1000, () => t);
+        expect(check("u").ok).toBe(true);
+        expect(check("u").ok).toBe(true);
+        const blocked = check("u");
+        expect(blocked.ok).toBe(false);
+        expect(blocked.retryAfterSec).toBe(1);
+        expect(check("other").ok).toBe(true); // per-user
+        t = 1001;
+        expect(check("u").ok).toBe(true);
+    });
+});

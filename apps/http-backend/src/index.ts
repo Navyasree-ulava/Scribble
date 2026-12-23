@@ -1,11 +1,16 @@
 import express from "express";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET, PORT } from '@repo/config/env';
-import { CreateUserSchema, SigninUserSchema, CreateRoomSchema } from "@repo/common/types";
+import {
+    CreateUserSchema, SigninUserSchema, CreateRoomSchema,
+    AiGenerateSchema, AiCleanupSchema, AiRoomSchema,
+} from "@repo/common/types";
 import { prismaClient } from "@repo/db/client";
 import bcrypt from "bcrypt";
 import { authMiddleware } from "./middleware.js";
 import cors from "cors";
+import { AiError, cleanupSketch, explainBoard, generateDiagram, suggestNext } from "./ai.js";
+import { createRateLimiter, rowsToShapes } from "./ai-core.js";
 
 const app = express();
 app.use(express.json());
@@ -101,18 +106,8 @@ app.post("/signin", async (req, res) => {
         })
     }
 
-    const userInfo = await prismaClient.user.findUnique({
-        where: {
-            email: parsedData.data.email,
-        }
-    })
-    if(!userInfo) {
-        return res.status(400).json({
-            message: "User not found"
-        })
-    }
     const token = jwt.sign({
-        userId: userInfo.id
+        userId: user.id
     }, JWT_SECRET);
     res.json({
         token
@@ -165,24 +160,26 @@ app.get("/rooms", authMiddleware, async (req, res) => {
     }
 })
 
-app.get("/chats/:roomId", async (req, res) => {
-    const roomId = req.params.roomId;
-    console.log(roomId)
+// Upper bound on shapes loaded for one room. Generous enough for any real
+// drawing, but still a ceiling so a huge room cannot exhaust memory.
+const MAX_SHAPES_PER_ROOM = 5000;
+
+app.get("/chats/:roomId", authMiddleware, async (req, res) => {
+    const roomId = Number(req.params.roomId);
+    if (!Number.isInteger(roomId) || roomId <= 0) {
+        return res.status(400).json({ message: "Invalid room id", messages: [] });
+    }
     try {
-        const messages= await prismaClient.chat.findMany({
-            where: {
-                roomId: Number(roomId)
-            },
-            orderBy: {
-                id: "desc"
-            },
-            take: 50
+        // Oldest first so shapes render in the order they were drawn (z-order).
+        const messages = await prismaClient.chat.findMany({
+            where: { roomId },
+            orderBy: { id: "asc" },
+            take: MAX_SHAPES_PER_ROOM
         })
         res.json({messages})
     } catch (e) {
-        res.json({
-            messages: []
-        })
+        console.error(e);
+        res.status(500).json({ messages: [] });
     }
 })
 
@@ -201,6 +198,77 @@ app.get("/room/:slug", async (req, res) => {
 
     res.json({ room });
 });
+
+// ---------------------------------------------------------------------------
+// AI features. The server loads the board from the database itself rather
+// than trusting a client-supplied copy, and returns validated shapes that the
+// client then draws through the normal WebSocket path.
+// ---------------------------------------------------------------------------
+
+// 12 AI calls per user per minute.
+const aiLimiter = createRateLimiter(12, 60_000);
+
+type AuthedRequest = express.Request & { userId?: string };
+
+function aiRoute<T>(
+    schema: { safeParse: (v: unknown) => { success: true; data: T } | { success: false } },
+    handler: (input: T, shapes: ReturnType<typeof rowsToShapes>) => Promise<unknown>,
+): express.RequestHandler {
+    return async (req, res) => {
+        const userId = (req as AuthedRequest).userId ?? "";
+        const limit = aiLimiter(userId);
+        if (!limit.ok) {
+            res.setHeader("Retry-After", String(limit.retryAfterSec));
+            return res.status(429).json({ message: `Slow down: try again in ${limit.retryAfterSec}s.` });
+        }
+
+        const parsed = schema.safeParse(req.body);
+        if (!parsed.success) {
+            return res.status(400).json({ message: "Invalid request" });
+        }
+        const input = parsed.data as T & { roomId: number };
+
+        try {
+            const room = await prismaClient.room.findUnique({ where: { id: input.roomId }, select: { id: true } });
+            if (!room) return res.status(404).json({ message: "Room not found" });
+
+            const rows = await prismaClient.chat.findMany({
+                where: { roomId: input.roomId },
+                orderBy: { id: "asc" },
+                take: MAX_SHAPES_PER_ROOM,
+                select: { id: true, message: true },
+            });
+            res.json(await handler(input, rowsToShapes(rows)));
+        } catch (e) {
+            if (e instanceof AiError) {
+                return res.status(e.status).json({ message: e.message });
+            }
+            console.error(e);
+            res.status(500).json({ message: "Internal server error" });
+        }
+    };
+}
+
+app.post("/ai/generate", authMiddleware, aiRoute(AiGenerateSchema, async (input, shapes) => ({
+    shapes: await generateDiagram(input.prompt, shapes, input.viewport),
+})));
+
+app.post("/ai/suggest", authMiddleware, aiRoute(AiRoomSchema, async (input, shapes) => ({
+    shapes: await suggestNext(shapes, input.viewport),
+})));
+
+app.post("/ai/explain", authMiddleware, aiRoute(AiRoomSchema, async (_input, shapes) => (
+    await explainBoard(shapes)
+)));
+
+app.post("/ai/cleanup", authMiddleware, aiRoute(AiCleanupSchema, async (input, shapes) => {
+    const wanted = input.shapeIds ? new Set(input.shapeIds) : null;
+    const strokes = shapes.filter(
+        (s): s is Extract<typeof s, { type: "pencil" }> =>
+            s.type === "pencil" && (!wanted || wanted.has(s.id)),
+    );
+    return { replacements: await cleanupSketch(strokes) };
+}));
 
 const server = app.listen(PORT, "0.0.0.0", () => {
     console.log(`HTTP server listening on port ${PORT}`);
