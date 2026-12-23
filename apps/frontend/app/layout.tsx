@@ -1,9 +1,17 @@
 import type { Metadata } from "next";
-import { Outfit } from "next/font/google";
+import { Caveat, Outfit } from "next/font/google";
 import "./globals.css";
 
 const outfit = Outfit({
   subsets: ["latin"],
+});
+
+// The hand-drawn font used for text on the canvas. Exposed as a CSS variable so
+// the canvas renderer can look up the real family name next/font generated.
+const hand = Caveat({
+  subsets: ["latin"],
+  variable: "--font-hand",
+  display: "swap",
 });
 
 export const metadata: Metadata = {
@@ -17,7 +25,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en">
+    <html lang="en" className={hand.variable}>
       <body
         className={`${outfit.className} antialiased`}
       >

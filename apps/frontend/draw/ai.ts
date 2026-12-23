@@ -1,9 +1,10 @@
 import axios from "axios";
 import { HTTP_BACKEND } from "../config";
 import { authHeaders } from "./http";
-import type { Shape } from "./Game";
+import type { Shape } from "./types";
 
-export type Viewport = { width: number; height: number };
+/** The visible part of the board in board coordinates (x, y is the top-left corner). */
+export type Viewport = { x: number; y: number; width: number; height: number };
 
 export type Explanation = {
     title: string;

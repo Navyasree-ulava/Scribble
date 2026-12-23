@@ -2,22 +2,15 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
-import { clearToken, getToken } from "../lib/auth";
+import { clearToken, useHasToken } from "../lib/auth";
 
 /**
  * The homepage buttons depend on whether you are signed in, which only the
  * browser knows, so they live in a small client component. Signed-out visitors
  * are sent to sign up first instead of an empty dashboard.
  */
-export function useLoggedIn() {
-    const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
-    useEffect(() => setLoggedIn(!!getToken()), []);
-    return [loggedIn, setLoggedIn] as const;
-}
-
 export function NavActions() {
-    const [loggedIn, setLoggedIn] = useLoggedIn();
+    const loggedIn = useHasToken();
     const router = useRouter();
 
     if (loggedIn) {
@@ -27,7 +20,7 @@ export function NavActions() {
                     My boards
                 </Link>
                 <button
-                    onClick={() => { clearToken(); setLoggedIn(false); router.refresh(); }}
+                    onClick={() => { clearToken(); router.refresh(); }}
                     className="px-5 py-2 rounded-full border border-slate-700 hover:bg-slate-800 transition text-sm"
                 >
                     Sign out
@@ -49,7 +42,7 @@ export function NavActions() {
 }
 
 export function StartDrawingButton() {
-    const [loggedIn] = useLoggedIn();
+    const loggedIn = useHasToken();
     return (
         <Link
             href={loggedIn ? "/dashboard" : "/signup"}

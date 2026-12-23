@@ -1,21 +1,26 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { usePathname, useRouter } from "next/navigation";
+import { readStorage, useStorage, writeStorage } from "./storage";
 
 const TOKEN_KEY = "token";
 
 export function getToken(): string | null {
-    if (typeof window === "undefined") return null;
-    return localStorage.getItem(TOKEN_KEY);
+    return readStorage(TOKEN_KEY);
 }
 
 export function setToken(token: string) {
-    localStorage.setItem(TOKEN_KEY, token);
+    writeStorage(TOKEN_KEY, token);
 }
 
 export function clearToken() {
-    localStorage.removeItem(TOKEN_KEY);
+    writeStorage(TOKEN_KEY, null);
+}
+
+/** Whether a login token is stored. False on the server and during hydration. */
+export function useHasToken(): boolean {
+    return useStorage(TOKEN_KEY) !== null;
 }
 
 /** The user id inside our JWT, used to ignore the echo of our own edits. */
@@ -44,14 +49,13 @@ export function safeNext(next: string | null | undefined, fallback = "/dashboard
 export function useRequireAuth() {
     const router = useRouter();
     const pathname = usePathname();
-    const [ready, setReady] = useState(false);
+    const ready = useHasToken();
 
     useEffect(() => {
-        if (!getToken()) {
-            router.replace(`/login?next=${encodeURIComponent(pathname)}`);
-            return;
-        }
-        setReady(true);
+        // Read the token directly instead of using `ready`: during hydration
+        // `ready` is still false, and redirecting then would bounce signed-in
+        // users to the login page.
+        if (!getToken()) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
     }, [router, pathname]);
 
     return ready;
