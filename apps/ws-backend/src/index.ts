@@ -2,6 +2,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from '@repo/config/env';
 import { prismaClient } from '@repo/db/client';
+import { WsClientMessageSchema, parseShapeMessage } from '@repo/common/types';
 
 // Railway injects PORT; fall back to 8080 for local development.
 const PORT = Number(process.env.PORT || 8080);
@@ -12,6 +13,15 @@ const wss = new WebSocketServer({ port: PORT, host: "0.0.0.0" });
 const userSockets = new Map<string, Set<WebSocket>>();
 const SocketUsers = new Map<WebSocket, string>();
 const rooms = new Map<number, Set<WebSocket>>();
+
+function broadcast(roomId: number, payload: unknown) {
+    const data = JSON.stringify(payload);
+    rooms.get(roomId)?.forEach((socket) => {
+        if (socket.readyState === WebSocket.OPEN) {
+            socket.send(data);
+        }
+    });
+}
 
 function checkUser(token: string) {
     try {
@@ -51,27 +61,43 @@ wss.on('connection', function connection(ws, request) {
     
     ws.on('message', async function message(data) {
         try {
-            let parsedData: any;
+            let raw: unknown;
             try {
-                parsedData = JSON.parse(data.toString());
-            } catch (error) {
+                raw = JSON.parse(data.toString());
+            } catch {
                 return;
             }
-            if(parsedData.type === "join") {
-                const roomId = Number(parsedData.roomId);
-                if(!rooms.has(roomId)) {
-                    rooms.set(roomId, new Set());
-                }
-                rooms.get(roomId)?.add(ws);
-            }
 
-            if(parsedData.type === "chat") {
-                const roomId = Number(parsedData.roomId);
-                const message = parsedData.message;
-                if(!roomId || !message) {
+            // Every client message is validated against the shared schema, so
+            // a malformed or oversized payload is dropped before it touches
+            // the database or other clients.
+            const parsed = WsClientMessageSchema.safeParse(raw);
+            if (!parsed.success) {
+                ws.send(JSON.stringify({ type: "error", message: "Invalid message" }));
+                return;
+            }
+            const msg = parsed.data;
+
+            if (msg.type === "join") {
+                // Only existing rooms can be joined; otherwise any id would
+                // silently create an in-memory room.
+                const room = await prismaClient.room.findUnique({
+                    where: { id: msg.roomId },
+                    select: { id: true },
+                });
+                if (!room) {
+                    ws.send(JSON.stringify({ type: "error", message: "Room not found" }));
                     return;
                 }
-                if (!rooms.get(roomId)?.has(ws)) {
+                if (!rooms.has(msg.roomId)) {
+                    rooms.set(msg.roomId, new Set());
+                }
+                rooms.get(msg.roomId)!.add(ws);
+                return;
+            }
+
+            if (msg.type === "chat") {
+                if (!rooms.get(msg.roomId)?.has(ws)) {
                     ws.send(JSON.stringify({
                         type: "error",
                         message: "You are not a member of this room"
@@ -79,54 +105,54 @@ wss.on('connection', function connection(ws, request) {
                     return;
                 }
 
+                const shape = parseShapeMessage(msg.message);
+                if (!shape) {
+                    ws.send(JSON.stringify({ type: "error", message: "Invalid shape" }));
+                    return;
+                }
+                // Store the re-serialised, validated shape rather than the raw
+                // client string so no extra fields are persisted.
+                const message = JSON.stringify({ shape });
+
                 const chat = await prismaClient.chat.create({
-                    data: {
-                        roomId,
-                        message,
-                        userId
-                    }
-                })
+                    data: { roomId: msg.roomId, message, userId }
+                });
 
-                rooms.get(roomId)?.forEach((socket) => {
-                    socket.send(JSON.stringify({
-                        type: "chat",
-                        message,
-                        userId,
-                        id: chat.id
-                    }));
-                })
+                broadcast(msg.roomId, {
+                    type: "chat",
+                    message,
+                    userId,
+                    id: chat.id
+                });
+                return;
             }
 
-            if(parsedData.type === "delete") {
-                const roomId = Number(parsedData.roomId);
-                const chatId = Number(parsedData.id);
-                if(!roomId || !chatId) {
+            if (msg.type === "delete") {
+                if (!rooms.get(msg.roomId)?.has(ws)) {
+                    ws.send(JSON.stringify({
+                        type: "error",
+                        message: "You are not a member of this room"
+                    }));
                     return;
                 }
 
-                await prismaClient.chat.delete({
-                    where: {
-                        id: chatId
-                    }
+                // Scope the delete to the room: the id alone is not enough,
+                // otherwise a member of room A could erase shapes in room B.
+                const { count } = await prismaClient.chat.deleteMany({
+                    where: { id: msg.id, roomId: msg.roomId }
                 });
-
-                rooms.get(roomId)?.forEach((socket) => {
-                    socket.send(JSON.stringify({
-                        type: "delete",
-                        id: chatId
-                    }));
-                });
-            }
-
-            if(parsedData.type === "leave") {
-                const roomId = parsedData.roomId;
-                if(!roomId) {
+                if (count === 0) {
                     return;
                 }
-                rooms.get(roomId)?.delete(ws);
 
-                if (rooms.get(roomId)?.size === 0) {
-                    rooms.delete(roomId);
+                broadcast(msg.roomId, { type: "delete", id: msg.id });
+                return;
+            }
+
+            if (msg.type === "leave") {
+                rooms.get(msg.roomId)?.delete(ws);
+                if (rooms.get(msg.roomId)?.size === 0) {
+                    rooms.delete(msg.roomId);
                 }
             }
         } catch (e) {

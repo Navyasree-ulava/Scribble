@@ -11,6 +11,7 @@
     "check-types": "tsc --noEmit"
   },
   "dependencies": {
+    "@repo/common": "workspace:*",
     "@repo/config": "workspace:*",
     "@repo/typescript-config": "workspace:*",
     "@repo/db": "workspace:*",
