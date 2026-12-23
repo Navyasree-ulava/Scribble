@@ -1,26 +1,83 @@
 # Scribble
 
-Scribble is a **real-time collaborative drawing application** that allows multiple users to draw and interact on a shared canvas simultaneously. Built using **WebSockets** and **Express**, the application ensures **low-latency updates** and **consistent canvas state** across all connected clients.
+Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple people draw on one shared canvas over WebSockets, and Claude can generate diagrams from a sentence, tidy rough sketches, suggest what to draw next, and summarise the board.
 
-The project is designed with a **monorepo architecture** to cleanly separate frontend, backend, and shared configuration, making it scalable and easy to maintain.
+## Features
 
-## Features  
-✅ Real-time drawing updates using WebSockets  
-✅ Backend powered by Express for handling connections  
-✅ Efficient state management for synchronized collaboration  
-✅ Simple and intuitive UI for easy drawing  
+**Collaboration**
+- Real-time shared canvas over native WebSockets
+- Pencil, rectangle, circle, text and eraser tools (the AI also draws lines and arrows)
+- JWT auth, rooms by slug, full drawing history loaded on join
 
-## Tech Stack  
-- **Frontend:** Next.js
-- **Backend:** Node.js, Express  
-- **Real-Time Communication:** WebSockets (native WebSockets) 
-- **Monorepo Mangement:** TurboRepo
-- **Package Manager:** pnpm  
+**AI (Claude)**
+| Feature | What it does |
+| --- | --- |
+| **Text to diagram** | "user login flow with 3 steps" becomes boxes, labels and arrows laid out in free space |
+| **Suggest next** | Reads the board and proposes the next few elements of the flow |
+| **Clean up sketch** | Recognises rough pencil strokes (rectangles, circles, lines, arrows) and snaps them to clean shapes |
+| **Explain board** | Summarises what the board shows and extracts action items |
 
-## Setup Instructions  
+AI output is always shown as a **dashed preview**. Nothing reaches the shared board until a user clicks **Accept**, and accepted shapes go through the same validated WebSocket path as hand-drawn ones.
 
-### 1️⃣ Clone the repository  
-```bash  
-git clone https://github.com/yourusername/Scribble.git  
-cd scribble  
-```  
+## Architecture
+
+```
+apps/
+  frontend/      Next.js canvas UI (Game.ts is the canvas engine)
+  http-backend/  Express: auth, rooms, history, /ai/* endpoints
+  ws-backend/    ws: authenticated room broadcast
+packages/
+  common/        zod schemas shared by every service (shapes, WS protocol, AI input)
+  db/            Prisma + Postgres
+```
+
+### How the AI features are built
+- **Server-side only.** The browser calls `/ai/*`; the Anthropic key never leaves the backend.
+- **The server reads the board itself** from the database rather than trusting a client-supplied copy.
+- **Structured outputs.** Every call uses a zod schema (`messages.parse` + `zodOutputFormat`), so the response is typed JSON, not text to be scraped.
+- **Model output is untrusted.** Results are clamped to the viewport and re-validated against the shared `ShapeSchema` before being returned. Anything invalid is dropped.
+- **Cleanup keeps geometry deterministic.** The model only *classifies* each stroke (rect / circle / line / arrow / keep); the clean shape is computed from the stroke's own bounding box, so the AI cannot move or resize what the user drew.
+- **Prompt-injection aware.** Board text is passed inside `<board>` tags and flagged as data, and output is schema-constrained, so text on the canvas cannot make the model emit anything but shapes.
+- **Cost and abuse controls.** Per-user rate limit (12 AI calls/min), bounded board size sent to the model, long strokes down-sampled, and effort kept at `low` for classification and summarising.
+- **Refusal handling.** Server-side fallbacks are enabled, and refusals/timeouts/auth problems map to clear user-facing messages.
+
+### Security model
+- WebSocket messages are validated against `WsClientMessageSchema`; invalid or oversized payloads are rejected.
+- Joining requires the room to exist; drawing and erasing require room membership.
+- Deletes are scoped to the room (`id` **and** `roomId`), so a member of one room cannot erase another room's shapes.
+- Stored shapes are re-serialised from the validated object, so no extra client-supplied fields are persisted.
+- Room history (`/chats/:roomId`) requires authentication.
+
+## Tech Stack
+- **Frontend:** Next.js, React, Tailwind
+- **Backend:** Node.js, Express, `ws`, Prisma, PostgreSQL
+- **AI:** Anthropic Claude via `@anthropic-ai/sdk`
+- **Tooling:** TurboRepo, pnpm, TypeScript, zod, Vitest, GitHub Actions
+
+## Setup
+
+```bash
+git clone https://github.com/yourusername/Scribble.git
+cd Scribble
+pnpm install
+cp .env.example .env     # fill in DATABASE_URL, JWT_SECRET, ANTHROPIC_API_KEY
+pnpm --filter @repo/db exec prisma migrate deploy
+pnpm dev
+```
+
+For the AI features you need Claude credentials: either set `ANTHROPIC_API_KEY`
+(create one in the Claude Console), or run `ant auth login` locally.
+Without them everything except the AI panel still works.
+
+## Tests
+
+```bash
+pnpm turbo run build --filter=@repo/common   # backend tests import its build
+pnpm --filter http-backend test
+```
+
+The suite covers shape and protocol validation, board-to-prompt serialisation,
+AI-output-to-canvas conversion (clamping, degenerate shapes, NaN input),
+sketch-cleanup geometry and the rate limiter. None of it needs an API key.
+
+See [DEPLOYMENT.md](./DEPLOYMENT.md) for Vercel + Railway deployment.
