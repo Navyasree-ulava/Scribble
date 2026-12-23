@@ -1,7 +1,8 @@
 import { Tool } from "../components/Canvas";
 import { getExistingShapes } from "./http";
+import type { Replacement } from "./ai";
 
-type Shape = {
+export type Shape = {
     id?: number;
     type: "rect";
     x: number;
@@ -24,6 +25,13 @@ type Shape = {
     text: string;
     x: number;
     y: number;
+} | {
+    id?: number;
+    type: "line" | "arrow";
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
 }
 
 export class Game {
@@ -37,6 +45,9 @@ export class Game {
     private startY = 0;
     private selectedTool: Tool = "circle";
     private currentPencilPoints: { x: number, y: number }[] = [];
+    // AI proposals shown as a dashed preview until the user accepts them.
+    private ghostShapes: Shape[] = [];
+    private ghostReplaces: number[] = [];
 
     socket: WebSocket;
 
@@ -87,38 +98,123 @@ export class Game {
         }
     }
 
+    getViewport() {
+        return { width: this.canvas.width, height: this.canvas.height };
+    }
+
+    getShapeCount() {
+        return this.existingShapes.length;
+    }
+
+    // ---- AI preview -------------------------------------------------------
+
+    /** Show proposed shapes as a dashed purple preview. */
+    setGhost(shapes: Shape[], replaces: number[] = []) {
+        this.ghostShapes = shapes;
+        this.ghostReplaces = replaces;
+        this.clearCanvas();
+    }
+
+    hasGhost() {
+        return this.ghostShapes.length > 0;
+    }
+
+    discardGhost() {
+        this.setGhost([]);
+    }
+
+    /**
+     * Commit the preview through the normal WebSocket path, so every
+     * collaborator receives it and it is validated server-side like any
+     * hand-drawn shape. Shapes it replaces are deleted afterwards.
+     */
+    acceptGhost() {
+        const roomId = Number(this.roomId);
+        for (const shape of this.ghostShapes) {
+            this.socket.send(JSON.stringify({
+                type: "chat",
+                message: JSON.stringify({ shape }),
+                roomId,
+            }));
+        }
+        for (const id of this.ghostReplaces) {
+            this.socket.send(JSON.stringify({ type: "delete", id, roomId }));
+        }
+        this.setGhost([]);
+    }
+
+    /** Preview a cleanup: new clean shapes ghosted on top of the old strokes. */
+    previewReplacements(replacements: Replacement[]) {
+        this.setGhost(
+            replacements.map((r) => r.shape),
+            replacements.map((r) => r.replaces),
+        );
+    }
+
+    private drawArrowHead(x1: number, y1: number, x2: number, y2: number) {
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const size = 12;
+        this.ctx.beginPath();
+        this.ctx.moveTo(x2, y2);
+        this.ctx.lineTo(x2 - size * Math.cos(angle - Math.PI / 6), y2 - size * Math.sin(angle - Math.PI / 6));
+        this.ctx.moveTo(x2, y2);
+        this.ctx.lineTo(x2 - size * Math.cos(angle + Math.PI / 6), y2 - size * Math.sin(angle + Math.PI / 6));
+        this.ctx.stroke();
+    }
+
+    private drawShape(shape: Shape) {
+        if (shape.type === "rect") {
+            this.ctx.strokeRect(shape.x, shape.y, shape.width, shape.height);
+        } else if (shape.type === "circle") {
+            this.ctx.beginPath();
+            this.ctx.arc(shape.centerX, shape.centerY, Math.abs(shape.radius), 0, Math.PI * 2);
+            this.ctx.stroke();
+            this.ctx.closePath();
+        } else if (shape.type === "pencil") {
+            this.ctx.beginPath();
+            if (shape.points.length > 0) {
+                this.ctx.moveTo(shape.points[0].x, shape.points[0].y);
+                for (let i = 1; i < shape.points.length; i++) {
+                    this.ctx.lineTo(shape.points[i].x, shape.points[i].y);
+                }
+            }
+            this.ctx.stroke();
+            this.ctx.closePath();
+        } else if (shape.type === "text") {
+            this.ctx.font = "20px Outfit, sans-serif";
+            this.ctx.fillText(shape.text, shape.x, shape.y);
+        } else if (shape.type === "line" || shape.type === "arrow") {
+            this.ctx.beginPath();
+            this.ctx.moveTo(shape.x1, shape.y1);
+            this.ctx.lineTo(shape.x2, shape.y2);
+            this.ctx.stroke();
+            if (shape.type === "arrow") this.drawArrowHead(shape.x1, shape.y1, shape.x2, shape.y2);
+        }
+    }
+
     clearCanvas() {
         this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
         this.ctx.fillStyle = "rgba(0, 0, 0)"
         this.ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-        this.existingShapes.map((shape) => {
-            this.ctx.strokeStyle = "rgba(255, 255, 255)"
-            this.ctx.fillStyle = "rgba(255, 255, 255)"
-            this.ctx.lineWidth = 2;
+        this.ctx.lineWidth = 2;
+        const replacing = new Set(this.ghostReplaces);
+        for (const shape of this.existingShapes) {
+            // Strokes about to be replaced are dimmed so the preview is clear.
+            const dim = shape.id !== undefined && replacing.has(shape.id);
+            this.ctx.strokeStyle = dim ? "rgba(255, 255, 255, 0.25)" : "rgba(255, 255, 255)";
+            this.ctx.fillStyle = this.ctx.strokeStyle;
+            this.drawShape(shape);
+        }
 
-            if (shape.type === "rect") {
-                this.ctx.strokeRect(shape.x, shape.y, shape.width, shape.height);
-            } else if (shape.type === "circle") {
-                this.ctx.beginPath();
-                this.ctx.arc(shape.centerX, shape.centerY, Math.abs(shape.radius), 0, Math.PI * 2);
-                this.ctx.stroke();
-                this.ctx.closePath();                
-            } else if (shape.type === "pencil") {
-                this.ctx.beginPath();
-                if (shape.points.length > 0) {
-                    this.ctx.moveTo(shape.points[0].x, shape.points[0].y);
-                    for (let i = 1; i < shape.points.length; i++) {
-                        this.ctx.lineTo(shape.points[i].x, shape.points[i].y);
-                    }
-                }
-                this.ctx.stroke();
-                this.ctx.closePath();
-            } else if (shape.type === "text") {
-                this.ctx.font = "20px Outfit, sans-serif";
-                this.ctx.fillText(shape.text, shape.x, shape.y);
-            }
-        })
+        if (this.ghostShapes.length > 0) {
+            this.ctx.save();
+            this.ctx.strokeStyle = "rgb(192, 132, 252)";
+            this.ctx.fillStyle = "rgb(192, 132, 252)";
+            this.ctx.setLineDash([8, 6]);
+            for (const shape of this.ghostShapes) this.drawShape(shape);
+            this.ctx.restore();
+        }
     }
 
     private isPointInShape(x: number, y: number, shape: Shape): boolean {
@@ -139,6 +235,8 @@ export class Game {
                 const d = this.distToSegment({x, y}, p1, p2);
                 if (d < 10) return true; // threshold
             }
+        } else if (shape.type === "line" || shape.type === "arrow") {
+            return this.distToSegment({x, y}, {x: shape.x1, y: shape.y1}, {x: shape.x2, y: shape.y2}) < 10;
         } else if (shape.type === "text") {
             const width = this.ctx.measureText(shape.text).width;
             return x >= shape.x && x <= shape.x + width && y <= shape.y && y >= shape.y - 20;
