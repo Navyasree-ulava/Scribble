@@ -13,6 +13,7 @@ import {
     cleanStroke,
     describeShapes,
     elementsToShapes,
+    snapConnectors,
     type Viewport,
 } from "./ai-core.js";
 import { LlmError, askStructured } from "./llm.js";
@@ -56,7 +57,7 @@ Layout rules:
 - For unused numeric fields use 0, and for no text use an empty string.`,
         user: `<board>\n${describeShapes(existing)}\n</board>\n<request>\n${prompt}\n</request>`,
     });
-    return elementsToShapes(out.elements, viewport);
+    return snapConnectors(elementsToShapes(out.elements, viewport));
 }
 
 /** "What should come next?": extend what is already on the board. */
@@ -77,7 +78,7 @@ Rules:
 - For unused numeric fields use 0, and for no text use an empty string.`,
         user: `<board>\n${describeShapes(existing)}\n</board>`,
     });
-    return elementsToShapes(out.elements, viewport);
+    return snapConnectors(elementsToShapes(out.elements, viewport));
 }
 
 /** Classify rough pencil strokes; geometry is computed from the stroke itself. */
@@ -101,7 +102,7 @@ ${BOARD_RULES}`,
 
     const byId = new Map(strokes.map((s) => [s.id, s]));
     const replacements: { replaces: number; shape: NonNullable<ReturnType<typeof cleanStroke>> }[] = [];
-    for (const item of out.strokes) {
+    for (const item of out.strokes.slice(0, 200)) {
         if (item.kind === "keep") continue;
         const stroke = byId.get(item.id);
         if (!stroke) continue; // model referenced an id we never sent
@@ -116,12 +117,13 @@ export async function explainBoard(existing: StoredShape[]) {
     if (existing.length === 0) {
         throw new AiError(400, "The canvas is empty, so there is nothing to explain yet.");
     }
-    return ask({
+    const explanation = await ask({
         schema: ExplainOutputSchema,
         system: `You summarise whiteboards for the people collaborating on them. Read the shapes and text, work out what the board is (a flow chart, a mind map, a plan, a sketch...), and explain it plainly.
 ${BOARD_RULES}
 Pencil strokes are freehand drawings; mention them generally but do not guess at what unclear scribbles depict.
-Only list actionItems that are actually implied by the text on the board; use an empty list if there are none.`,
+Only list actionItems that are written on the board itself, such as to-dos, tasks, owners or deadlines. Never invent tasks from the structure of a diagram. Use an empty list if there are none.`,
         user: `<board>\n${describeShapes(existing)}\n</board>`,
     });
+    return { ...explanation, actionItems: explanation.actionItems.slice(0, 20) };
 }

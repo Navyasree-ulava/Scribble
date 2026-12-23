@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { LlmError, askStructured, extractJson, resolveProvider } from "../src/llm.js";
+import { LlmError, askStructured, extractJson, resolveProvider, simplifySchema } from "../src/llm.js";
 
 const Schema = z.object({ answer: z.string(), n: z.number() });
 
@@ -13,6 +13,17 @@ const completion = (content: string, finish_reason = "stop") => ({
 
 afterEach(() => {
     vi.unstubAllEnvs();
+    vi.useRealTimers();
+});
+
+describe("simplifySchema", () => {
+    it("strips array limits and numeric bounds that providers reject, recursively", () => {
+        const out = simplifySchema(z.toJSONSchema(z.object({
+            items: z.array(z.object({ n: z.number().min(0).max(5) })).max(80),
+        })));
+        expect(JSON.stringify(out)).not.toMatch(/maxItems|minimum|maximum|\$schema/);
+        expect(JSON.stringify(out)).toContain("items");
+    });
 });
 
 describe("resolveProvider", () => {
@@ -81,11 +92,44 @@ describe("askStructured", () => {
     it("maps provider errors to safe messages without leaking the key", async () => {
         vi.stubEnv("GEMINI_API_KEY", "super-secret");
         vi.spyOn(console, "error").mockImplementation(() => {});
-        for (const [status, expected] of [[401, 503], [429, 429], [404, 503], [500, 502]] as const) {
+        for (const [status, expected] of [[401, 503], [429, 429], [404, 503], [400, 502]] as const) {
             const err = await ask(reply({ error: "nope" }, { status })).catch((e) => e as LlmError);
             expect(err.status).toBe(expected);
             expect(err.message).not.toContain("super-secret");
         }
+    });
+
+    it("retries transient 5xx errors and then succeeds", async () => {
+        vi.stubEnv("GEMINI_API_KEY", "k");
+        vi.useFakeTimers();
+        const f = vi.fn()
+            .mockResolvedValueOnce(new Response("{}", { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify(completion('{"answer":"ok","n":1}')), { status: 200 }));
+        const promise = ask(f as unknown as typeof fetch);
+        await vi.runAllTimersAsync();
+        await expect(promise).resolves.toEqual({ answer: "ok", n: 1 });
+        expect(f).toHaveBeenCalledTimes(2);
+    });
+
+    it("gives up after the retries with a friendly busy message", async () => {
+        vi.stubEnv("GEMINI_API_KEY", "k");
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.useFakeTimers();
+        const f = vi.fn(async () => new Response("{}", { status: 503 }));
+        const promise = ask(f as unknown as typeof fetch).catch((e) => e as LlmError);
+        await vi.runAllTimersAsync();
+        const err = await promise;
+        expect(err.status).toBe(503);
+        expect(err.message).toContain("busy");
+        expect(f).toHaveBeenCalledTimes(3);
+    });
+
+    it("does not retry client errors", async () => {
+        vi.stubEnv("GEMINI_API_KEY", "k");
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        const f = vi.fn(async () => new Response("{}", { status: 400 }));
+        await expect(ask(f as unknown as typeof fetch)).rejects.toMatchObject({ status: 502 });
+        expect(f).toHaveBeenCalledTimes(1);
     });
 
     it("maps a content filter stop to a decline", async () => {

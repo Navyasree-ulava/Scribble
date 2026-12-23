@@ -90,9 +90,14 @@ export const ElementSchema = z.object({
 
 export type Element = z.infer<typeof ElementSchema>;
 
+// No .max() on these arrays on purpose. Providers reject schemas with array
+// length limits as "too complex", so the cap is applied in code instead (see
+// MAX_ELEMENTS and the slicing in elementsToShapes / ai.ts).
 export const DiagramOutputSchema = z.object({
-    elements: z.array(ElementSchema).max(80),
+    elements: z.array(ElementSchema),
 });
+
+export const MAX_ELEMENTS = 80;
 
 export const CleanupOutputSchema = z.object({
     strokes: z.array(
@@ -100,13 +105,13 @@ export const CleanupOutputSchema = z.object({
             id: z.number().int(),
             kind: z.enum(["rect", "circle", "line", "arrow", "keep"]),
         }),
-    ).max(200),
+    ),
 });
 
 export const ExplainOutputSchema = z.object({
     title: z.string().describe("A short title for what the board shows"),
     summary: z.string().describe("2-4 sentence description of the board"),
-    actionItems: z.array(z.string()).max(20).describe("Concrete to-dos or takeaways found on the board. Empty if none"),
+    actionItems: z.array(z.string()).describe("Concrete to-dos or takeaways found on the board. Empty if none"),
 });
 
 // ---------------------------------------------------------------------------
@@ -139,7 +144,7 @@ export function elementsToShapes(elements: Element[], viewport: Viewport): Shape
         if (parsed.success) out.push(parsed.data);
     };
 
-    for (const el of elements) {
+    for (const el of elements.slice(0, MAX_ELEMENTS)) {
         switch (el.kind) {
             case "box": {
                 const x = px(el.x);
@@ -193,6 +198,71 @@ export function elementsToShapes(elements: Element[], viewport: Viewport): Shape
         }
     }
     return out;
+}
+
+// ---------------------------------------------------------------------------
+// Connector snapping. Models aim arrows at where a shape "should" be, and the
+// canvas can only draw true circles, so endpoints are often a few pixels off.
+// Snapping each endpoint onto the nearest generated shape's edge makes the
+// diagram look intentional.
+// ---------------------------------------------------------------------------
+
+const SNAP_DISTANCE = 45;
+
+type Pt = { x: number; y: number };
+
+function nearestOnRectEdge(p: Pt, r: { x: number; y: number; width: number; height: number }, toward: Pt): { pt: Pt; dist: number } {
+    const x1 = Math.min(r.x, r.x + r.width), x2 = Math.max(r.x, r.x + r.width);
+    const y1 = Math.min(r.y, r.y + r.height), y2 = Math.max(r.y, r.y + r.height);
+    const cx = Math.min(Math.max(p.x, x1), x2);
+    const cy = Math.min(Math.max(p.y, y1), y2);
+    if (cx !== p.x || cy !== p.y) {
+        // Outside the box: the clamped point is on the boundary.
+        return { pt: { x: cx, y: cy }, dist: Math.hypot(p.x - cx, p.y - cy) };
+    }
+    // Inside the box: leave through the side the connector is heading for, so
+    // an arrow pointing right exits the right edge, not whichever is closest.
+    const dx = toward.x - p.x, dy = toward.y - p.y;
+    if (dx !== 0 || dy !== 0) {
+        const tx = dx > 0 ? (x2 - p.x) / dx : dx < 0 ? (x1 - p.x) / dx : Infinity;
+        const ty = dy > 0 ? (y2 - p.y) / dy : dy < 0 ? (y1 - p.y) / dy : Infinity;
+        const t = Math.min(tx, ty);
+        return { pt: { x: p.x + dx * t, y: p.y + dy * t }, dist: t * Math.hypot(dx, dy) };
+    }
+    const d = [p.x - x1, x2 - p.x, p.y - y1, y2 - p.y];
+    const m = Math.min(...d);
+    const pt = m === d[0] ? { x: x1, y: p.y } : m === d[1] ? { x: x2, y: p.y } : m === d[2] ? { x: p.x, y: y1 } : { x: p.x, y: y2 };
+    return { pt, dist: m };
+}
+
+function nearestOnCircleEdge(p: Pt, c: { centerX: number; centerY: number; radius: number }): { pt: Pt; dist: number } {
+    const r = Math.abs(c.radius);
+    const dx = p.x - c.centerX, dy = p.y - c.centerY;
+    const len = Math.hypot(dx, dy) || 1;
+    return {
+        pt: { x: c.centerX + (dx / len) * r, y: c.centerY + (dy / len) * r },
+        dist: Math.abs(len - r),
+    };
+}
+
+export function snapConnectors(shapes: ShapeData[]): ShapeData[] {
+    const snap = (p: Pt, toward: Pt): Pt => {
+        let best: { pt: Pt; dist: number } | null = null;
+        for (const s of shapes) {
+            const hit = s.type === "rect" ? nearestOnRectEdge(p, s, toward) : s.type === "circle" ? nearestOnCircleEdge(p, s) : null;
+            if (hit && (!best || hit.dist < best.dist)) best = hit;
+        }
+        return best && best.dist <= SNAP_DISTANCE ? best.pt : p;
+    };
+    return shapes.map((s) => {
+        if (s.type !== "arrow" && s.type !== "line") return s;
+        const from = { x: s.x1, y: s.y1 }, to = { x: s.x2, y: s.y2 };
+        const a = snap(from, to);
+        const b = snap(to, from);
+        // If both ends collapse onto the same point the connector is meaningless.
+        if (Math.hypot(b.x - a.x, b.y - a.y) < 5) return s;
+        return { ...s, x1: a.x, y1: a.y, x2: b.x, y2: b.y };
+    });
 }
 
 // ---------------------------------------------------------------------------

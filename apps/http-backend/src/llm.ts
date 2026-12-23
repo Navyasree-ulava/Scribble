@@ -75,6 +75,29 @@ export function extractJson(text: string): unknown {
     return JSON.parse(fenced ? fenced[1]! : trimmed);
 }
 
+// Keywords that providers reject or that blow up their constraint compiler.
+// Everything we strip here is still enforced by zod when the reply is parsed.
+const UNSUPPORTED_KEYWORDS = new Set([
+    "$schema", "maxItems", "minItems", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum", "minLength", "maxLength", "pattern", "format",
+]);
+
+export function simplifySchema(node: unknown): unknown {
+    if (Array.isArray(node)) return node.map(simplifySchema);
+    if (node && typeof node === "object") {
+        const out: Record<string, unknown> = {};
+        for (const [key, value] of Object.entries(node)) {
+            if (!UNSUPPORTED_KEYWORDS.has(key)) out[key] = simplifySchema(value);
+        }
+        return out;
+    }
+    return node;
+}
+
+const TRANSIENT_STATUSES = new Set([500, 502, 503, 504]);
+const RETRY_DELAYS_MS = [1000, 3000];
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 export type AskOptions<S extends z.ZodType> = {
     system: string;
     user: string;
@@ -92,12 +115,10 @@ export async function askStructured<S extends z.ZodType>(
         throw new LlmError(503, "AI is not configured on the server. Set GEMINI_API_KEY or XAI_API_KEY.");
     }
 
-    const jsonSchema = z.toJSONSchema(opts.schema) as Record<string, unknown>;
-    delete jsonSchema.$schema;
+    const jsonSchema = simplifySchema(z.toJSONSchema(opts.schema)) as Record<string, unknown>;
 
-    let res: Response;
-    try {
-        res = await fetchImpl(`${provider.baseUrl}/chat/completions`, {
+    const request = () =>
+        fetchImpl(`${provider.baseUrl}/chat/completions`, {
             method: "POST",
             headers: {
                 "Content-Type": "application/json",
@@ -120,12 +141,29 @@ export async function askStructured<S extends z.ZodType>(
             }),
             signal: AbortSignal.timeout(opts.timeoutMs ?? 90_000),
         });
-    } catch (e) {
-        if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
-            throw new LlmError(504, `${provider.label} took too long to answer. Please try again.`);
+
+    // Providers shed load with short-lived 5xx errors ("high demand"). A couple
+    // of quick retries hides most of them from the user. Client errors and 429
+    // are not retried: they will not succeed by asking again immediately.
+    let res: Response | undefined;
+    for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+        try {
+            res = await request();
+        } catch (e) {
+            if (e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")) {
+                throw new LlmError(504, `${provider.label} took too long to answer. Please try again.`);
+            }
+            if (attempt < RETRY_DELAYS_MS.length) {
+                await sleep(RETRY_DELAYS_MS[attempt]!);
+                continue;
+            }
+            throw new LlmError(502, `Could not reach ${provider.label}.`);
         }
-        throw new LlmError(502, `Could not reach ${provider.label}.`);
+        if (!TRANSIENT_STATUSES.has(res.status) || attempt === RETRY_DELAYS_MS.length) break;
+        await res.body?.cancel().catch(() => {});
+        await sleep(RETRY_DELAYS_MS[attempt]!);
     }
+    if (!res) throw new LlmError(502, `Could not reach ${provider.label}.`);
 
     if (!res.ok) {
         // Log provider detail server-side only; the user gets a safe message.
@@ -136,6 +174,9 @@ export async function askStructured<S extends z.ZodType>(
         }
         if (res.status === 429) {
             throw new LlmError(429, `${provider.label} is busy or the quota is used up. Try again in a moment.`);
+        }
+        if (TRANSIENT_STATUSES.has(res.status)) {
+            throw new LlmError(503, `${provider.label} is busy right now. Please try again in a moment.`);
         }
         if (res.status === 404) {
             throw new LlmError(503, `Model "${provider.model}" was not found on ${provider.label}. Set AI_MODEL to a valid model.`);

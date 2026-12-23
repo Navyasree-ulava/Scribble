@@ -5,6 +5,7 @@ import {
     describeShapes,
     elementsToShapes,
     rowsToShapes,
+    snapConnectors,
     type Element,
 } from "../src/ai-core.js";
 import { ShapeSchema, WsClientMessageSchema, parseShapeMessage } from "@repo/common/types";
@@ -145,5 +146,31 @@ describe("rate limiter", () => {
         expect(check("other").ok).toBe(true); // per-user
         t = 1001;
         expect(check("u").ok).toBe(true);
+    });
+});
+
+describe("snapConnectors", () => {
+    const box = { type: "rect" as const, x: 100, y: 100, width: 100, height: 60 };
+    const circle = { type: "circle" as const, centerX: 400, centerY: 130, radius: 30 };
+
+    it("pulls an endpoint that stops short onto a circle's edge", () => {
+        const [, arrow] = snapConnectors([circle, { type: "arrow", x1: 200, y1: 130, x2: 340, y2: 130 }]);
+        if (arrow!.type !== "arrow") throw new Error("expected arrow");
+        expect(arrow!.x2).toBeCloseTo(370); // circle left edge: 400 - 30
+    });
+
+    it("moves an endpoint that is inside a box out to its edge", () => {
+        const [, arrow] = snapConnectors([box, { type: "arrow", x1: 180, y1: 130, x2: 300, y2: 130 }]);
+        if (arrow!.type !== "arrow") throw new Error("expected arrow");
+        expect(arrow!.x1).toBe(200); // exits through the side it points at
+    });
+
+    it("leaves endpoints far from any shape alone", () => {
+        const far = { type: "arrow" as const, x1: 700, y1: 500, x2: 900, y2: 500 };
+        expect(snapConnectors([box, far])[1]).toEqual(far);
+    });
+
+    it("does not touch non-connector shapes", () => {
+        expect(snapConnectors([box, circle])).toEqual([box, circle]);
     });
 });
