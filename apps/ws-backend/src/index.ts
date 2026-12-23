@@ -1,4 +1,4 @@
-import { WebSocketServer, WebSocket } from 'ws';
+import { WebSocketServer, WebSocket, type RawData } from 'ws';
 import jwt from 'jsonwebtoken';
 import { JWT_SECRET } from '@repo/config/env';
 import { prismaClient } from '@repo/db/client';
@@ -59,7 +59,7 @@ wss.on('connection', function connection(ws, request) {
     userSockets.get(userId)!.add(ws);
     SocketUsers.set(ws, userId);
     
-    ws.on('message', async function message(data) {
+    const handleMessage = async (data: RawData) => {
         try {
             let raw: unknown;
             try {
@@ -158,7 +158,15 @@ wss.on('connection', function connection(ws, request) {
         } catch (e) {
             console.error(e);
         }
-    })
+    };
+
+    // Handle one socket's messages strictly in order. Joining does an async
+    // database lookup, so without this a "chat" sent right after a "join"
+    // could be checked before the join finished and wrongly be rejected.
+    let queue: Promise<void> = Promise.resolve();
+    ws.on('message', (data) => {
+        queue = queue.then(() => handleMessage(data));
+    });
 
     ws.on('close', function close() {
         // Find which user this socket belongs to
