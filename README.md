@@ -4,10 +4,21 @@ Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple 
 
 ## Features
 
+**Canvas** (built to feel like Excalidraw)
+- Hand-drawn look with roughjs, with a stable seed so a shape looks the same for everyone and never jitters
+- Rectangle, diamond, ellipse, arrow, line, freehand, text and eraser, plus select and hand tools
+- Select, move, resize (8 handles), drag arrow endpoints, marquee select, shift to add to a selection
+- Stroke colour, background, stroke width and sloppiness, applied to the selection or the next shape
+- Infinite canvas with scroll to pan, Ctrl and scroll to zoom, space and drag to pan, zoom to fit
+- Undo and redo, copy, paste and duplicate, arrow key nudging, double click to add or edit text
+- Dark mode, export to PNG, shareable link, keyboard shortcuts for every tool (press the menu, then Keyboard shortcuts)
+- Drawing never flickers: each frame is painted once per animation frame, and a new shape is shown instantly and only matched with the server's copy afterwards
+
 **Collaboration**
-- Real-time shared canvas over native WebSockets
-- Pencil, rectangle, circle, text and eraser tools (the AI also draws lines and arrows)
+- Real-time shared canvas over native WebSockets, including moves, resizes and restyles
+- Automatic reconnect. Anything drawn while offline is kept and synced when the connection returns
 - JWT auth, rooms by slug, full drawing history loaded on join
+- Signed-out visitors are sent to sign up, then straight to their boards
 
 **AI (Gemini or Grok)**
 | Feature | What it does |
@@ -23,7 +34,7 @@ AI output is always shown as a **dashed preview**. Nothing reaches the shared bo
 
 ```
 apps/
-  frontend/      Next.js canvas UI (Game.ts is the canvas engine)
+  frontend/      Next.js UI (draw/Game.ts is the canvas engine, geometry.ts the pure maths, render.ts the roughjs drawing)
   http-backend/  Express: auth, rooms, history, /ai/* endpoints
   ws-backend/    ws: authenticated room broadcast
 packages/
@@ -74,10 +85,11 @@ For the AI features set `GEMINI_API_KEY` (free key from Google AI Studio) or
 ```bash
 pnpm turbo run build --filter=@repo/common   # backend tests import its build
 pnpm --filter http-backend test
+pnpm --filter frontend test
 ```
 
 The suite covers shape and protocol validation, board-to-prompt serialisation,
 the provider client (selection, schema checks, error mapping), AI-output-to-canvas conversion (clamping, degenerate shapes, NaN input),
-sketch-cleanup geometry and the rate limiter. None of it needs an API key, since the model calls are faked.
+sketch-cleanup geometry and the rate limiter. The frontend suite covers the canvas geometry: bounds, hit testing, resizing, endpoint editing and stroke simplification. None of it needs an API key, since the model calls are faked.
 
 See [DEPLOYMENT.md](./DEPLOYMENT.md) for Vercel + Railway deployment.
