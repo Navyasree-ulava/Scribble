@@ -22,3 +22,4 @@ jobs:
       - run: pnpm turbo run build --filter=@repo/common
       - run: pnpm turbo run check-types
       - run: pnpm --filter http-backend test
+      - run: pnpm --filter frontend test
