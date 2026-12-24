@@ -123,6 +123,38 @@ export const ExplainOutputSchema = z.object({
 
 const MARGIN = 20;
 const FONT_PX = 20;
+const MIN_FONT_PX = 12;
+// Average glyph width and line height of the canvas font, relative to its size.
+const CHAR_WIDTH = 0.45;
+const LINE_HEIGHT = 1.25;
+// How much of a shape's bounding box is usable for text. Slanted and curved
+// outlines leave less room than a rectangle does.
+const TEXT_ROOM = { box: 0.9, ellipse: 0.75, diamond: 0.6 } as const;
+
+function wrap(text: string, maxChars: number): string[] {
+    const lines: string[] = [];
+    for (const word of text.split(/\s+/)) {
+        const last = lines[lines.length - 1];
+        if (last !== undefined && last.length + 1 + word.length <= maxChars) {
+            lines[lines.length - 1] = `${last} ${word}`;
+        } else {
+            lines.push(word);
+        }
+    }
+    return lines;
+}
+
+/** The largest font size, with word wrapping, at which the text fits the space. */
+export function fitLabel(text: string, width: number, height: number): { text: string; fontSize: number } {
+    let size = FONT_PX;
+    for (;;) {
+        const maxChars = Math.max(1, Math.floor(width / (size * CHAR_WIDTH)));
+        const lines = wrap(text, maxChars);
+        const fits = lines.every((l) => l.length <= maxChars) && lines.length * size * LINE_HEIGHT <= height;
+        if (fits || size <= MIN_FONT_PX) return { text: lines.join("\n"), fontSize: size };
+        size -= 1;
+    }
+}
 
 function clamp(n: number, lo: number, hi: number) {
     return Math.min(Math.max(n, lo), Math.max(lo, hi));
@@ -146,9 +178,12 @@ export function elementsToShapes(elements: Element[], viewport: Viewport): Shape
         const parsed = ShapeSchema.safeParse(candidate);
         if (parsed.success) out.push(parsed.data);
     };
-    const centredLabel = (text: string, cx: number, cy: number) => {
-        const label = text.trim().slice(0, 60);
-        if (label) push({ type: "text", text: label, x: cx, y: cy + FONT_PX / 3, align: "center" });
+    const centredLabel = (label: string, cx: number, cy: number, width: number, height: number) => {
+        if (!label.trim()) return;
+        const { text, fontSize } = fitLabel(label.trim().slice(0, 60), width, height);
+        // y is the first line's baseline, so shift up by half of the extra lines.
+        const extra = (text.split("\n").length - 1) * fontSize * LINE_HEIGHT;
+        push({ type: "text", text, x: cx, y: cy + fontSize / 3 - extra / 2, fontSize, align: "center" });
     };
 
     for (const el of elements.slice(0, MAX_ELEMENTS)) {
@@ -161,12 +196,13 @@ export function elementsToShapes(elements: Element[], viewport: Viewport): Shape
                 const width = clamp(Math.abs(el.width) || 120, 20, maxX - x);
                 const height = clamp(Math.abs(el.height) || 60, 20, maxY - y);
                 push({ type: el.kind === "box" ? "rect" : el.kind, x, y, width, height });
-                centredLabel(el.text, x + width / 2, y + height / 2);
+                const room = TEXT_ROOM[el.kind];
+                centredLabel(el.text, x + width / 2, y + height / 2, width * room, height * room);
                 break;
             }
             case "label": {
                 if (el.text.trim()) {
-                    push({ type: "text", text: el.text.trim().slice(0, 120), x: px(el.x), y: py(el.y) });
+                    push({ type: "text", text: el.text.trim().slice(0, 120), x: px(el.x), y: py(el.y), fontSize: FONT_PX });
                 }
                 break;
             }

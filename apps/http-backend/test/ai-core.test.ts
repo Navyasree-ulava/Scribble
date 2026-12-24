@@ -6,8 +6,7 @@ import {
     elementsToShapes,
     rowsToShapes,
     snapConnectors,
-    type Element,
-} from "../src/ai-core.js";
+    type Element, fitLabel } from "../src/ai-core.js";
 import { ShapeSchema, WsClientMessageSchema, parseShapeMessage } from "@repo/common/types";
 
 const viewport = { width: 1000, height: 600 };
@@ -218,5 +217,21 @@ describe("snapConnectors", () => {
 
     it("does not touch non-connector shapes", () => {
         expect(snapConnectors([box, circle])).toEqual([box, circle]);
+    });
+});
+
+describe("fitLabel", () => {
+    it("keeps the normal size when the text already fits", () => {
+        expect(fitLabel("Login", 150, 60)).toEqual({ text: "Login", fontSize: 20 });
+    });
+
+    it("wraps long text onto more lines", () => {
+        expect(fitLabel("Enter your credentials", 110, 80).text.split("\n").length).toBeGreaterThan(1);
+    });
+
+    it("shrinks a single long word that cannot wrap", () => {
+        const { text, fontSize } = fitLabel("Authentication", 100, 60);
+        expect(text).toBe("Authentication");
+        expect(fontSize).toBeLessThan(20);
     });
 });
