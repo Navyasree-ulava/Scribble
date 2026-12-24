@@ -10,16 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # The pnpm version comes from "packageManager" in package.json.
       - uses: pnpm/action-setup@v4
-        with:
-          version: 9
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # Builds @repo/common first (turbo ^build); backend tests import its dist.
-      - run: pnpm turbo run build --filter=@repo/common
+      # The backends type-check against the built output of these two packages,
+      # and the db build also generates the Prisma client.
+      - run: pnpm turbo run build --filter=@repo/common --filter=@repo/db
       - run: pnpm turbo run check-types
       - run: pnpm --filter http-backend test
       - run: pnpm --filter frontend test
