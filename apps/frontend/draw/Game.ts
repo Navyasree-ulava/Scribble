@@ -598,8 +598,20 @@ export class Game {
         this.ghost = shapes;
         const ids = new Set(replaceIds);
         this.ghostReplaces = new Set(this.elements.filter((e) => e.id !== undefined && ids.has(e.id)).map((e) => e.cid));
+        this.revealBounds(unionBounds(shapes.map((shape) => boundsOf(shape))));
         this.requestRender();
         this.emit();
+    }
+
+    /** Zoom out and centre on an area if any of it is off screen. */
+    private revealBounds(area: Bounds | null) {
+        if (!area || boundsContain(this.getVisibleRect(), area)) return;
+        const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
+        const pad = 80;
+        this.zoom = Math.max(MIN_ZOOM, Math.min(this.zoom, (w - pad * 2) / Math.max(area.width, 1), (h - pad * 2) / Math.max(area.height, 1)));
+        this.scrollX = area.x + area.width / 2 - w / 2 / this.zoom;
+        this.scrollY = area.y + area.height / 2 - h / 2 / this.zoom;
+        this.cameraChanged();
     }
 
     previewReplacements(replacements: { replaces: number; shape: Shape }[]) {

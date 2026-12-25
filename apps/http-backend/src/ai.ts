@@ -13,6 +13,7 @@ import {
     cleanStroke,
     describeShapes,
     elementsToShapes,
+    placeInFreeSpace,
     snapConnectors,
     type Viewport,
 } from "./ai-core.js";
@@ -57,7 +58,7 @@ Layout rules:
 - For unused numeric fields use 0, and for no text use an empty string.`,
         user: `<board>\n${describeShapes(existing)}\n</board>\n<request>\n${prompt}\n</request>`,
     });
-    return snapConnectors(elementsToShapes(out.elements, viewport));
+    return placeInFreeSpace(snapConnectors(elementsToShapes(out.elements, viewport)), existing, viewport);
 }
 
 /** "What should come next?": extend what is already on the board. */

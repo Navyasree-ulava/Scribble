@@ -316,6 +316,87 @@ export function snapConnectors(shapes: ShapeData[]): ShapeData[] {
 // actually drew, whereas the stroke's own bounding box can't.
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// Free space placement. Models are asked not to draw over existing content but
+// sometimes do, so collisions are resolved here by moving the whole diagram.
+// ---------------------------------------------------------------------------
+
+type Box = { left: number; top: number; right: number; bottom: number };
+
+const GAP = 30;
+const SEARCH_STEP = 40;
+
+function shapeBox(s: ShapeData): Box {
+    const span = (xs: number[], ys: number[]): Box => ({
+        left: Math.min(...xs), top: Math.min(...ys), right: Math.max(...xs), bottom: Math.max(...ys),
+    });
+    switch (s.type) {
+        case "rect":
+        case "diamond":
+        case "ellipse":
+            return span([s.x, s.x + s.width], [s.y, s.y + s.height]);
+        case "circle":
+            return span([s.centerX - s.radius, s.centerX + s.radius], [s.centerY - s.radius, s.centerY + s.radius]);
+        case "line":
+        case "arrow":
+            return span([s.x1, s.x2], [s.y1, s.y2]);
+        case "pencil":
+            return span(s.points.map((p) => p.x), s.points.map((p) => p.y));
+        case "text": {
+            const size = s.fontSize ?? FONT_PX;
+            const lines = s.text.split("\n");
+            const width = Math.max(...lines.map((l) => l.length)) * size * CHAR_WIDTH;
+            const left = s.align === "center" ? s.x - width / 2 : s.x;
+            return span([left, left + width], [s.y - size, s.y + (lines.length - 1) * size * LINE_HEIGHT]);
+        }
+    }
+}
+
+function moveShape(s: ShapeData, dx: number, dy: number): ShapeData {
+    switch (s.type) {
+        case "circle":
+            return { ...s, centerX: s.centerX + dx, centerY: s.centerY + dy };
+        case "line":
+        case "arrow":
+            return { ...s, x1: s.x1 + dx, y1: s.y1 + dy, x2: s.x2 + dx, y2: s.y2 + dy };
+        case "pencil":
+            return { ...s, points: s.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+        default:
+            return { ...s, x: s.x + dx, y: s.y + dy };
+    }
+}
+
+/**
+ * Return the new shapes unchanged if they are clear of the existing ones.
+ * Otherwise move them together to the nearest empty spot in the visible area,
+ * or below all existing content when the screen has no room.
+ */
+export function placeInFreeSpace(shapes: ShapeData[], existing: ShapeData[], viewport: Viewport): ShapeData[] {
+    if (shapes.length === 0 || existing.length === 0) return shapes;
+    const taken = existing.map(shapeBox);
+    const boxes = shapes.map(shapeBox);
+    const collides = (dx: number, dy: number) =>
+        boxes.some((a) => taken.some((b) =>
+            a.left + dx < b.right + GAP && a.right + dx > b.left - GAP &&
+            a.top + dy < b.bottom + GAP && a.bottom + dy > b.top - GAP));
+    if (!collides(0, 0)) return shapes;
+
+    const left = Math.min(...boxes.map((b) => b.left)), right = Math.max(...boxes.map((b) => b.right));
+    const top = Math.min(...boxes.map((b) => b.top)), bottom = Math.max(...boxes.map((b) => b.bottom));
+    const ox = viewport.x ?? 0, oy = viewport.y ?? 0;
+
+    let best: { dx: number; dy: number; dist: number } | undefined;
+    for (let dx = ox + MARGIN - left; dx <= ox + viewport.width - MARGIN - right; dx += SEARCH_STEP) {
+        for (let dy = oy + MARGIN - top; dy <= oy + viewport.height - MARGIN - bottom; dy += SEARCH_STEP) {
+            const dist = Math.hypot(dx, dy);
+            if ((!best || dist < best.dist) && !collides(dx, dy)) best = { dx, dy, dist };
+        }
+    }
+    const dx = best?.dx ?? 0;
+    const dy = best?.dy ?? Math.max(...taken.map((b) => b.bottom)) + GAP * 2 - top;
+    return shapes.map((s) => moveShape(s, dx, dy));
+}
+
 export function strokeBounds(points: { x: number; y: number }[]) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const p of points) {

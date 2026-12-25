@@ -6,7 +6,7 @@ import {
     elementsToShapes,
     rowsToShapes,
     snapConnectors,
-    type Element, fitLabel } from "../src/ai-core.js";
+    type Element, fitLabel, placeInFreeSpace } from "../src/ai-core.js";
 import { ShapeSchema, WsClientMessageSchema, parseShapeMessage } from "@repo/common/types";
 
 const viewport = { width: 1000, height: 600 };
@@ -233,5 +233,29 @@ describe("fitLabel", () => {
         const { text, fontSize } = fitLabel("Authentication", 100, 60);
         expect(text).toBe("Authentication");
         expect(fontSize).toBeLessThan(20);
+    });
+});
+
+describe("placeInFreeSpace", () => {
+    const viewport = { x: 0, y: 0, width: 1000, height: 800 };
+    const rect = (x: number, y: number, width = 200, height = 100) => ({ type: "rect" as const, x, y, width, height });
+    const overlaps = (a: ReturnType<typeof rect>, b: ReturnType<typeof rect>) =>
+        a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+    it("leaves a diagram alone when nothing is in the way", () => {
+        const shapes = [rect(600, 500)];
+        expect(placeInFreeSpace(shapes, [rect(20, 20)], viewport)).toBe(shapes);
+    });
+
+    it("moves colliding shapes together into empty space on screen", () => {
+        const out = placeInFreeSpace([rect(100, 100), rect(100, 260)], [rect(150, 150)], viewport) as ReturnType<typeof rect>[];
+        expect(out.every((s) => !overlaps(s, rect(150, 150)))).toBe(true);
+        expect(out[1]!.y - out[0]!.y).toBe(160); // the layout is preserved
+        expect(out.every((s) => s.x >= 0 && s.y >= 0 && s.x + s.width <= 1000 && s.y + s.height <= 800)).toBe(true);
+    });
+
+    it("goes below existing content when the screen is full", () => {
+        const out = placeInFreeSpace([rect(100, 100)], [rect(0, 0, 1000, 800)], viewport) as ReturnType<typeof rect>[];
+        expect(out[0]!.y).toBeGreaterThan(800);
     });
 });
