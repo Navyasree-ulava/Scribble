@@ -2,6 +2,14 @@
 
 Scribble is a **real-time collaborative whiteboard with built-in AI**. Multiple people draw on one shared canvas over WebSockets, and an LLM (Gemini or Grok) can generate diagrams from a sentence, tidy rough sketches, suggest what to draw next, and summarise the board.
 
+![A flow diagram on the Scribble canvas](docs/screenshots/canvas.png)
+
+| AI preview before anything is added | Dark mode |
+| --- | --- |
+| ![Dashed preview of an AI generated diagram](docs/screenshots/ai-preview.png) | ![The same board in dark mode](docs/screenshots/dark.png) |
+
+![The homepage](docs/screenshots/home.png)
+
 ## Features
 
 **Canvas** (built to feel like Excalidraw)
